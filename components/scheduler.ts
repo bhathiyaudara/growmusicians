@@ -226,12 +226,7 @@ export function planSchedule(
     const trackTargets = eff.accounts.flatMap((key) => allByKey.get(key) ?? []);
     const options = eff.engagement;
     const trackKey = getTrackKey(track);
-    const commentPool = options.sharedComment.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const prioritizedComments = new Set(
-      trackTargets
-        .map((account) => account.id ?? account.name)
-        .filter((accountId) => Boolean(options.accountComments[accountId]?.trim())),
-    );
+    const commentLines = options.sharedComment.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 
     const canFollow = options.follow && (track.artistUrn || !track.urn);
     let followTargetUrl = "";
@@ -253,8 +248,11 @@ export function planSchedule(
 
     const repostAccounts = options.repost ? pickAccountsForAction(trackTargets, options.repostLimit, trackIndex) : new Set<string>();
     const likeAccounts = options.like ? pickAccountsForAction(trackTargets, options.likeLimit, trackIndex + 1) : new Set<string>();
-    const commentAccounts = options.comment
-      ? pickAccountsForAction(trackTargets, options.commentLimit, trackIndex + 2, prioritizedComments)
+    const effectiveCommentCount = options.comment
+      ? Math.min(trackTargets.length, options.commentLimit ?? commentLines.length, commentLines.length)
+      : 0;
+    const commentAccounts = effectiveCommentCount > 0
+      ? pickAccountsForAction(trackTargets, effectiveCommentCount, trackIndex + 2)
       : new Set<string>();
     const followAccounts = canFollow
       ? pickAccountsForAction(trackTargets, options.followLimit, trackIndex + 3, unfollowedTargets)
@@ -307,10 +305,8 @@ export function planSchedule(
         planned.push({ ...common, id: `${pair}-like`, kind: "Like" });
       }
       if (commentAccounts.has(accountId)) {
-        const customComment = options.accountComments[accountId]?.trim();
-        const poolComment = commentPool.length ? commentPool[(trackIndex + commentCounter) % commentPool.length] : "";
-        const comment = customComment || poolComment;
-        if (!customComment && poolComment) commentCounter += 1;
+        const comment = commentLines[commentCounter];
+        commentCounter += 1;
         if (comment) {
           planned.push({ ...common, id: `${pair}-comment`, kind: "Comment", comment });
         }

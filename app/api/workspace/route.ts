@@ -174,11 +174,17 @@ export async function POST(request: Request) {
           if (![eff.engagement.repost, eff.engagement.like, eff.engagement.comment, eff.engagement.follow].some(Boolean)) {
             return fail(`Select at least one action for "${track.title}".`);
           }
-          if (eff.engagement.comment && !eff.engagement.sharedComment.trim()) {
-            const requiredCount = Math.min(eff.accounts.length, eff.engagement.commentLimit ?? eff.accounts.length);
-            const customCount = eff.accounts.filter((id) => Boolean(eff.engagement.accountComments[id]?.trim())).length;
-            if (customCount < requiredCount) {
-              return fail(`Enter a shared comment (or comment pool) or provide per-account comments for "${track.title}".`);
+          if (eff.engagement.comment) {
+            const commentLines = eff.engagement.sharedComment.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+            const maxTrackComments = Math.min(eff.accounts.length, eff.engagement.commentLimit ?? eff.accounts.length);
+            if (!commentLines.length) {
+              return fail(`Enter at least one comment for "${track.title}".`);
+            }
+            if (eff.engagement.commentLimit && commentLines.length !== maxTrackComments) {
+              return fail(`Enter ${maxTrackComments} ${maxTrackComments === 1 ? "comment" : "comments"} (one per line) for "${track.title}".`);
+            }
+            if (commentLines.length > maxTrackComments) {
+              return fail(`You can add at most ${maxTrackComments} ${maxTrackComments === 1 ? "comment" : "comments"} for "${track.title}".`);
             }
           }
           if (eff.engagement.follow && !track.artistUrn) {

@@ -308,12 +308,20 @@ export default function Dashboard({ live = false, initialView = "Create schedule
         if (settingsMode === "track") setActiveTrackIndex(index);
         return `Select at least one action for "${track.title}".`;
       }
-      if (eff.engagement.comment && !eff.engagement.sharedComment.trim()) {
-        const requiredCount = Math.min(trackAccounts.length, eff.engagement.commentLimit ?? trackAccounts.length);
-        const customCount = trackAccounts.filter(({ id, name }) => Boolean(eff.engagement.accountComments[id ?? name]?.trim())).length;
-        if (customCount < requiredCount) {
+      if (eff.engagement.comment) {
+        const commentLines = eff.engagement.sharedComment.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+        const maxTrackComments = Math.min(trackAccounts.length, eff.engagement.commentLimit ?? trackAccounts.length);
+        if (!commentLines.length) {
           if (settingsMode === "track") setActiveTrackIndex(index);
-          return `Enter a shared comment (or comment pool) or fill in comments for "${track.title}".`;
+          return `Enter at least one comment for "${track.title}".`;
+        }
+        if (eff.engagement.commentLimit && commentLines.length !== maxTrackComments) {
+          if (settingsMode === "track") setActiveTrackIndex(index);
+          return `Enter ${maxTrackComments} ${maxTrackComments === 1 ? "comment" : "comments"} (one per line) for "${track.title}" (${commentLines.length}/${maxTrackComments} entered).`;
+        }
+        if (commentLines.length > maxTrackComments) {
+          if (settingsMode === "track") setActiveTrackIndex(index);
+          return `You can add at most ${maxTrackComments} ${maxTrackComments === 1 ? "comment" : "comments"} for "${track.title}".`;
         }
       }
       if (live && eff.engagement.follow && !track.artistUrn) {
@@ -912,7 +920,9 @@ function EngagementFields({
   scopeLabel?: string;
 }) {
   const helpId = useId();
+  const commentBoxId = useId();
   const maxAccounts = Math.max(1, targets.length);
+  const maxComments = Math.min(maxAccounts, engagement.commentLimit ?? maxAccounts);
   const commentLines = engagement.sharedComment.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   return (
     <fieldset className="action-options">
@@ -949,7 +959,15 @@ function EngagementFields({
                           return;
                         }
                         const parsed = Math.trunc(event.target.valueAsNumber || 1);
-                        onChange({ [limitKey]: Math.max(1, Math.min(maxAccounts, parsed)) });
+                        const clamped = Math.max(1, Math.min(maxAccounts, parsed));
+                        if (limitKey === "commentLimit") {
+                          const currentNonEmpty = engagement.sharedComment.split(/\r?\n/).filter((line) => line.trim());
+                          if (currentNonEmpty.length > clamped) {
+                            onChange({ commentLimit: clamped, sharedComment: currentNonEmpty.slice(0, clamped).join("\n") });
+                            return;
+                          }
+                        }
+                        onChange({ [limitKey]: clamped });
                       }}
                     />
                     {limit !== null && (
@@ -965,25 +983,30 @@ function EngagementFields({
         })}
       </div>
       {engagement.comment && <div className="comment-options">
-        <label>{scopeLabel ? "Shared comment / comment pool for this track (one per line)" : "Shared comment / comment pool (one per line)"}
-          <textarea
-            rows={3}
-            maxLength={5000}
-            placeholder={"Fire track!\nClean mix and heavy bass!\nBig tune!"}
-            value={engagement.sharedComment}
-            onChange={(event) => onChange({ sharedComment: event.target.value })}
-          />
-        </label>
+        <div className="label-row">
+          <label htmlFor={commentBoxId}>{scopeLabel ? "Comments for this track (one per line)" : "Comments (one per line)"}</label>
+          <span className="comment-count">{commentLines.length} / {maxComments} {maxComments === 1 ? "comment" : "comments"}</span>
+        </div>
+        <textarea
+          id={commentBoxId}
+          rows={Math.min(8, Math.max(2, maxComments))}
+          maxLength={5000}
+          placeholder={"Fire track!\nClean mix and heavy bass!\nBig tune!"}
+          value={engagement.sharedComment}
+          onChange={(event) => {
+            const rawLines = event.target.value.split(/\r?\n/);
+            const filled = rawLines.filter((line) => line.trim());
+            const nextValue = filled.length > maxComments
+              ? filled.slice(0, maxComments).join("\n")
+              : rawLines.length > maxComments
+                ? rawLines.slice(0, maxComments).join("\n")
+                : event.target.value;
+            onChange({ sharedComment: nextValue });
+          }}
+        />
         <small className="comment-pool-hint">
-          {commentLines.length
-            ? `${commentLines.length} ${commentLines.length === 1 ? "comment" : "comments"} in pool — rotated across commenting accounts.`
-            : "Add 1 shared comment, or multiple lines (one per line) to post different comments automatically."}
+          Each line is posted by 1 SoundCloud account (up to {maxComments} {maxComments === 1 ? "comment" : "comments"}).
         </small>
-        <details><summary>Override the comment per account</summary>
-          {targets.length ? targets.map(({ id, name }) => (
-            <label key={id ?? name}>Comment for {name}<textarea maxLength={1000} rows={2} value={engagement.accountComments[id ?? name] ?? ""} onChange={(event) => onChange({ accountComments: { ...engagement.accountComments, [id ?? name]: event.target.value } })} /></label>
-          )) : <small className="outcome">Select at least one account first.</small>}
-        </details>
       </div>}
       <label className="dedupe-option"><input type="checkbox" disabled={!engagement.repost} checked={engagement.removeDuplicates} aria-describedby={helpId} onChange={(event) => onChange({ removeDuplicates: event.target.checked })} /> Remove duplicates</label>
       <small id={helpId}>Skip a repost if this account already reposted the track in a previous schedule, even if it was later removed.</small>
