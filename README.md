@@ -1,12 +1,12 @@
 # Growmusicians Studio
 
-A private SoundCloud scheduler for reposts, auto-unreposts, likes, comments, and follows. The scheduler imports tracks, selects accounts, applies spacing or a template and previews each action. Use the calendar for month and week views. Use the action log for printable proof and CSV export.
+A private SoundCloud scheduler for reposts, auto-unreposts, likes, comments, and follows. The scheduler imports tracks, selects accounts, applies spacing and previews each action. Use the calendar for month and week views. Use the action log for printable proof and CSV export.
 
 ## Run locally
 
 1. Install Node.js 24 and run `npm ci`.
 2. Run `npm run dev` and open [localhost:3000](http://localhost:3000).
-3. Choose **Use sample track** to try the four-step workflow. Preview plans and templates are saved in the current browser. Preview makes no SoundCloud requests.
+3. Choose **Use sample track** to try the four-step workflow. Preview plans are saved in the current browser. Preview makes no SoundCloud requests.
 4. Run `npm run check` and `npm run build` to validate changes.
 
 ## Configure the live app

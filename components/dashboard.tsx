@@ -5,7 +5,7 @@ import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, CalendarD
 import { DateTime } from "luxon";
 import dynamic from "next/dynamic";
 import { Button } from "./button";
-import { accounts, applyRepostHistory, defaultEngagement, examples, formatTime, parseTrack, planSchedule, ZONE, type Action, type Template, type Timing, type Track } from "./scheduler";
+import { accounts, applyRepostHistory, defaultEngagement, examples, formatTime, parseTrack, planSchedule, ZONE, type Action, type Timing, type Track } from "./scheduler";
 
 const Calendar = dynamic(() => import("./schedule-calendar"), { ssr: false });
 const steps = [
@@ -19,11 +19,9 @@ const nav = [
   { name: "Calendar", icon: CalendarDays },
   { name: "Action log", icon: ClipboardList },
   { name: "Accounts", icon: Users },
-  { name: "Templates", icon: Settings2 },
 ] as const;
 type View = typeof nav[number]["name"];
 const defaults = { start: "", accountGap: 60, trackGap: 60, removeAfter: 0 };
-const initialTemplate: Template = { name: "Standard repost", accountGap: 60, trackGap: 60, removeAfter: 24 };
 
 function getSaved<T,>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback; }
@@ -45,8 +43,6 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   const [input, setInput] = useState("");
   const [timing, setTiming] = useState<Timing>(defaults);
   const [actions, setActions] = useState<Action[]>([]);
-  const [templates, setTemplates] = useState<Template[]>([initialTemplate]);
-  const [templateName, setTemplateName] = useState("");
   const [message, setMessage] = useState("");
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -54,10 +50,9 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   const available = live ? connectedAccounts : accounts;
 
   async function refreshWorkspace() {
-    const result = await workspaceRequest<{ accounts: typeof accounts; actions: Action[]; templates: Template[] }>();
+    const result = await workspaceRequest<{ accounts: typeof accounts; actions: Action[] }>();
     setConnectedAccounts(result.accounts.map((account) => ({ ...account, initials: account.name.slice(0, 2).toUpperCase(), color: "violet" })));
     setActions(result.actions);
-    setTemplates(result.templates);
   }
 
   async function run(operation: () => Promise<void>) {
@@ -90,7 +85,6 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
       }).catch(() => setMessage("Could not load the workspace."));
     } else {
       setActions(getSaved("gm-actions-v1", []));
-      setTemplates(getSaved("gm-templates-v1", [initialTemplate]));
     }
     setTiming((current) => ({ ...current, start: DateTime.now().setZone(ZONE).plus({ hours: 1 }).toFormat("yyyy-MM-dd'T'HH:mm") }));
     setReady(true);
@@ -99,10 +93,6 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   useEffect(() => {
     if (ready && !live) localStorage.setItem("gm-actions-v1", JSON.stringify(actions));
   }, [actions, ready, live]);
-
-  useEffect(() => {
-    if (ready && !live) localStorage.setItem("gm-templates-v1", JSON.stringify(templates));
-  }, [templates, ready, live]);
 
   async function addTracks() {
     const values = input.split(/[\s,]+/).filter(Boolean);
@@ -183,24 +173,6 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function saveTemplate() {
-    const name = templateName.trim();
-    if (!name) return setMessage("Enter a template name.");
-    const { accountGap, trackGap, removeAfter } = timing;
-    if (live) {
-      await run(async () => {
-        await workspaceRequest({ op: "save-template", name, timing });
-        await refreshWorkspace();
-        setTemplateName("");
-        setMessage("Template saved.");
-      });
-      return;
-    }
-    setTemplates((current) => [...current.filter((template) => template.name !== name), { name, accountGap, trackGap, removeAfter }]);
-    setTemplateName("");
-    setMessage("Template saved.");
-  }
-
   async function cancel(action: Action) {
     if (live) {
       await run(async () => {
@@ -222,17 +194,6 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     });
   }
 
-  async function deleteTemplate(name: string) {
-    if (!live) {
-      setTemplates((current) => current.filter((template) => template.name !== name));
-      return;
-    }
-    await run(async () => {
-      await workspaceRequest({ op: "delete-template", name });
-      await refreshWorkspace();
-    });
-  }
-
   return <div className="workspace">
     <aside className="sidebar">
       <div className="brand"><div className="brand-icon"><AudioLines size={22} /></div><span>grow<span>musicians</span><small>STUDIO</small></span></div>
@@ -244,7 +205,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     <div className="main">
       <header className="topbar"><span>Workspace <ChevronRight size={14} /> <strong>{view}</strong></span>{live ? <a href="/api/auth/signout" className="mode button">Sign out</a> : <span className="mode"><i /> Preview mode</span>}</header>
       <main className="content">
-        <div className="heading"><div><h1>{view === "Create schedule" ? "Create a schedule" : view}</h1><p>{view === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: "See planned actions in your local time.", "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow.", Templates: "Reuse your account spacing and auto-unrepost settings." }[view]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
+        <div className="heading"><div><h1>{view === "Create schedule" ? "Create a schedule" : view}</h1><p>{view === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: "See planned actions in your local time.", "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow." }[view]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
 
         {view === "Create schedule" && <>
           <ol className="stepper">{steps.map(({ name, detail, icon: Icon }, index) => <li key={name}><button type="button" className={index === step ? "current" : ""} disabled={index > step} aria-current={index === step ? "step" : undefined} onClick={() => { setStep(index); setMessage(""); }}><span className="step-icon">{index < step ? <Check size={18} /> : <Icon size={18} />}</span><span><strong>{name}</strong><small>{detail}</small></span></button></li>)}</ol>
@@ -265,7 +226,6 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
                 <h2>Schedule settings</h2><p>Times are displayed in Asia/Colombo (UTC+05:30).</p>
                 <div className="form-grid">
                   <label>Start time<input type="datetime-local" value={timing.start} onChange={(event) => setTiming({ ...timing, start: event.target.value })} /></label>
-                  <label>Apply template<select defaultValue="" onChange={(event) => { const template = templates.find(({ name }) => name === event.target.value); if (template) setTiming({ ...timing, ...template }); }}><option value="">Choose template</option>{templates.map(({ name }) => <option key={name}>{name}</option>)}</select></label>
                   <label>Minutes between accounts<input type="number" min={0} max={10080} value={timing.accountGap} onChange={(event) => setTiming({ ...timing, accountGap: event.target.valueAsNumber || 0 })} /></label>
                   <label>Minutes between track batches<input type="number" min={0} max={10080} value={timing.trackGap} onChange={(event) => setTiming({ ...timing, trackGap: event.target.valueAsNumber || 0 })} /></label>
                   <label>Auto-unrepost<select disabled={!engagement.repost} value={timing.removeAfter} onChange={(event) => setTiming({ ...timing, removeAfter: Number(event.target.value) })}><option value={0}>Never</option><option value={12}>After 12 hours</option><option value={24}>After 24 hours</option><option value={48}>After 48 hours</option><option value={168}>After 7 days</option></select></label>
@@ -305,7 +265,6 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
           <ActionTable actions={actions} onCancel={cancel} />
         </section>}
         {view === "Accounts" && <section className="panel standalone"><div className="section-title"><h2>{live ? "Connected accounts" : "Preview accounts"}</h2>{live && <a className="button primary" href="/auth/soundcloud/connect"><Plus size={16} /> Connect SoundCloud</a>}</div>{message && <p className="feedback" role="status">{message}</p>}{!available.length && <p>Connect an account to import tracks and schedule reposts.</p>}<div className="account-list">{available.map((account) => <div key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers</small></span>{live ? <div className="account-controls"><Button className="secondary" disabled={busy} onClick={() => manageAccount("refresh", account.id)}>Refresh</Button><Button className="secondary" disabled={busy} onClick={() => manageAccount("disconnect", account.id)}>Disconnect</Button></div> : <span className="pill">Sample</span>}</div>)}</div></section>}
-        {view === "Templates" && <section className="panel standalone"><h2>Saved templates</h2><ul className="track-list">{templates.map((template) => <li key={template.name}><span className="cover"><Settings2 size={18} /></span><span><strong>{template.name}</strong><small>{template.accountGap} min per account · {template.trackGap} min per track batch · {template.removeAfter ? `Unrepost after ${template.removeAfter} h` : "Keep reposts"}</small></span><Button className="icon-button" aria-label={`Delete ${template.name}`} disabled={busy} onClick={() => deleteTemplate(template.name)}><X size={16} /></Button></li>)}</ul><div className="template-form"><label>Save current timing<input value={templateName} onChange={(event) => setTemplateName(event.target.value)} placeholder="Template name" maxLength={60} /></label><Button className="primary" disabled={busy} onClick={saveTemplate}><Plus size={16} /> Save template</Button></div>{message && <p className="feedback" role="status">{message}</p>}</section>}
         <div className="footer-note"><AudioLines size={15} /> Growmusicians Studio</div>
       </main>
     </div>

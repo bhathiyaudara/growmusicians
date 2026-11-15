@@ -22,7 +22,6 @@ export const defaultEngagement: NonNullable<Timing["engagement"]> = {
   repost: true, like: false, follow: false, comment: false,
   removeDuplicates: true, sharedComment: "", accountComments: {},
 };
-export type Template = { name: string } & Omit<Timing, "start" | "engagement">;
 export type Action = { id: string; track: string; url: string; account: string; at: string; kind: "Repost" | "Unrepost" | "Like" | "Comment" | "Follow"; accountId?: string; trackUrn?: string; targetUrn?: string; comment?: string | null; status: "Planned" | "Cancelled" | "Running" | "Completed" | "Skipped" | "Failed"; error?: string | null; executedAt?: string | null };
 
 export const accounts: Account[] = [

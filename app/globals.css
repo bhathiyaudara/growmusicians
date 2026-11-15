@@ -95,8 +95,8 @@ textarea::placeholder, input::placeholder { color: #898596; }
 .avatar.rose { color: #ffcedb; background: #4b2e3d; }
 .account-row input { width: 17px; height: 17px; accent-color: var(--accent); }
 .form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 15px; margin-top: 20px; }
-.form-grid label, .template-form label { display: grid; gap: 6px; font-weight: 600; font-size: 13px; }
-.form-grid input, .form-grid select, .template-form input { width: 100%; color: var(--text); background: #121218; border: 1px solid #373542; border-radius: 7px; padding: 9px; }
+.form-grid label { display: grid; gap: 6px; font-weight: 600; font-size: 13px; }
+.form-grid input, .form-grid select { width: 100%; color: var(--text); background: #121218; border: 1px solid #373542; border-radius: 7px; padding: 9px; }
 .feedback { margin-top: 12px; color: #e4ceff; }
 .table-scroll { margin-top: 16px; overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; text-align: left; font-size: 13px; }
@@ -104,8 +104,7 @@ th, td { border-bottom: 1px solid var(--line); padding: 10px 8px; }
 th { color: var(--muted); font-weight: 650; }
 td:nth-child(4) { white-space: nowrap; }
 .pill { padding: 3px 7px; border-radius: 5px; background: #2b2637; color: #dbc9f6; font-size: 11px; }
-.section-title, .template-form { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
-.template-form { justify-content: start; align-items: end; margin-top: 18px; }
+.section-title { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 .footer-note { display: flex; align-items: center; gap: 7px; margin-top: 25px; color: #9893a6; font-size: 12px; }
 .fc { --fc-border-color: #393544; --fc-page-bg-color: #18181f; --fc-neutral-bg-color: #22212a; --fc-button-bg-color: #2b2835; --fc-button-border-color: #3d384c; --fc-today-bg-color: #252e1c; --fc-event-bg-color: #453367; --fc-event-border-color: #6c5692; }
 @media (max-width: 1050px) { .workspace { grid-template-columns: 195px minmax(0, 1fr); } .schedule-layout { grid-template-columns: minmax(0, 1fr); } .brand { font-size: 16px; } .stepper small { display: none; } }
