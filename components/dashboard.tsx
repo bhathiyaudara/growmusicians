@@ -588,7 +588,7 @@ export default function Dashboard({ live = false, initialView = "Create schedule
     <div className="main">
       <header className="topbar"><span>Workspace <ChevronRight size={14} /> <strong>{activeView}</strong></span>{live ? <a href="/api/auth/signout" className="mode button">Sign out</a> : <span className="mode"><i /> Preview mode</span>}</header>
       <main className="content">
-        <div className="heading"><div><h1>{activeView === "Create schedule" ? "Create a schedule" : activeView}</h1><p>{activeView === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: `See planned actions in ${timeZone}.`, "Campaign results": "Track campaign completion, connected accounts, and action-by-action results.", "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow.", "Account settings": "Edit your personal details and email login credentials.", "Super admin": "Manage all platform users, SoundCloud accounts, scheduled actions, and API rate limits." }[activeView]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
+        <div className="heading"><div><h1>{activeView === "Create schedule" ? "Create a schedule" : activeView}</h1><p>{activeView === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: `See planned actions in ${timeZone}.`, "Campaign results": "Track campaign completion, connected accounts, and action-by-action results.", "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? `Connect and refresh your SoundCloud channels (${available.length} ${available.length === 1 ? "account" : "accounts"} added).` : `Sample accounts for previewing the scheduling workflow (${available.length} ${available.length === 1 ? "account" : "accounts"}).`, "Account settings": "Edit your personal details and email login credentials.", "Super admin": "Manage all platform users, SoundCloud accounts, scheduled actions, and API rate limits." }[activeView]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
 
         {live && !workspaceLoaded && <section className="panel standalone"><p>Loading workspace...</p></section>}
 
@@ -847,7 +847,23 @@ export default function Dashboard({ live = false, initialView = "Create schedule
           {message && <p className="feedback" role="status">{message}</p>}
           <ActionTable actions={actions} timeZone={timeZone} onCancel={cancel} busy={busy} />
         </section>}
-        {(!live || workspaceLoaded) && activeView === "Accounts" && <section className="panel standalone"><div className="section-title"><h2>{live ? "Connected accounts" : "Preview accounts"}</h2><div className="account-controls"><Button className="secondary" disabled={busy || !available.length} onClick={syncAllAccounts}><RefreshCw size={15} /> Sync accounts</Button>{live && <a className="button primary" href="/auth/soundcloud/connect"><Plus size={16} /> Connect SoundCloud</a>}</div></div>{message && <p className="feedback" role="status">{message}</p>}{!available.length && <p>Connect an account to import tracks and schedule reposts.</p>}<div className="account-list">{available.map((account) => <div key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers · Active</small></span>{live ? <div className="account-controls"><Button className="secondary" disabled={busy} onClick={() => manageAccount("refresh", account.id)}><RefreshCw size={14} /> Sync</Button><Button className="secondary" disabled={busy} onClick={() => manageAccount("disconnect", account.id)}>Disconnect</Button></div> : <span className="pill">Sample</span>}</div>)}</div></section>}
+        {(!live || workspaceLoaded) && activeView === "Accounts" && (
+          <div className="campaign-stack">
+            <div className="admin-stats">
+              <div className="admin-stat-card">
+                <span>Added accounts</span>
+                <strong>{available.length}</strong>
+                <small>{live ? "Connected SoundCloud channels" : "Sample channels"}</small>
+              </div>
+              <div className="admin-stat-card">
+                <span>Total followers</span>
+                <strong>{available.reduce((sum, acc) => sum + acc.followers, 0).toLocaleString()}</strong>
+                <small>Combined reach across added accounts</small>
+              </div>
+            </div>
+            <section className="panel standalone"><div className="section-title"><div className="label-row"><h2>{live ? "Connected accounts" : "Preview accounts"}</h2><span className="pill admin-pill-accent">{available.length} {available.length === 1 ? "account" : "accounts"} added</span></div><div className="account-controls"><Button className="secondary" disabled={busy || !available.length} onClick={syncAllAccounts}><RefreshCw size={15} /> Sync accounts</Button>{live && <a className="button primary" href="/auth/soundcloud/connect"><Plus size={16} /> Connect SoundCloud</a>}</div></div>{message && <p className="feedback" role="status">{message}</p>}{!available.length && <p>Connect an account to import tracks and schedule reposts.</p>}<div className="account-list">{available.map((account) => <div key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers · Active</small></span>{live ? <div className="account-controls"><Button className="secondary" disabled={busy} onClick={() => manageAccount("refresh", account.id)}><RefreshCw size={14} /> Sync</Button><Button className="secondary" disabled={busy} onClick={() => manageAccount("disconnect", account.id)}>Disconnect</Button></div> : <span className="pill">Sample</span>}</div>)}</div></section>
+          </div>
+        )}
         {(!live || workspaceLoaded) && activeView === "Account settings" && <div className="settings-stack">
           {message && <p className="feedback" role="status">{message}</p>}
           {live && !profile.emailVerified && <section className="panel standalone verification-banner" role="alert">
