@@ -168,3 +168,5 @@ td:nth-child(4) { white-space: nowrap; }
 .log-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .section-title:has(.log-controls) { flex-wrap: wrap; }
 .time-zone-select { min-width: 0; }
+.track-link { color: var(--text); text-decoration: underline; text-decoration-color: #565268; text-underline-offset: 3px; }
+.track-link:hover { color: var(--accent); text-decoration-color: var(--accent); }

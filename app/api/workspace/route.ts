@@ -35,7 +35,7 @@ export async function GET() {
   if (!ownerId) return fail("Sign in first.", 401);
   const [accounts, actions, templates] = await Promise.all([
     db.connectedSoundCloudAccount.findMany({ where: { ownerId, access: { not: null } }, select: { id: true, name: true, followers: true, avatar: true, updatedAt: true }, orderBy: { name: "asc" } }),
-    db.scheduledAction.findMany({ where: { account: { ownerId } }, include: { account: { select: { name: true } } }, orderBy: { at: "asc" } }),
+    db.scheduledAction.findMany({ where: { account: { ownerId } }, include: { account: { select: { name: true } } }, orderBy: { id: "desc" } }),
     db.autoTemplate.findMany({ where: { ownerId }, select: { name: true, accountGap: true, trackGap: true, removeAfter: true }, orderBy: { name: "asc" } }),
   ]);
   return Response.json({ accounts, actions: actions.map((action) => ({ id: action.id, track: action.track, account: action.account.name, url: action.url, kind: action.kind, at: action.at, status: action.status, error: action.error, executedAt: action.executedAt, dueAt: action.dueAt, accountId: action.accountId, trackUrn: action.trackUrn, comment: action.comment })), templates });
@@ -95,7 +95,7 @@ export async function POST(request: Request) {
             removeDuplicates: action.kind === "Repost" && removeDuplicates,
             removeAfter: action.kind === "Repost" ? payload.timing.removeAfter : null,
           }));
-          const created = await tx.scheduledAction.createManyAndReturn({ data: batch, skipDuplicates: true });
+          const created = await tx.scheduledAction.createManyAndReturn({ data: [...batch].reverse(), skipDuplicates: true });
           const removals = created.filter(({ kind, status, removeAfter }) => kind === "Repost" && status === "Planned" && removeAfter).map((repost) => {
             const at = new Date(repost.at.getTime() + payload.timing.removeAfter * 3600000);
             return { parentId: repost.id, accountId: repost.accountId, trackUrn: repost.trackUrn, track: repost.track, url: repost.url, kind: "Unrepost" as const, at, dueAt: at };

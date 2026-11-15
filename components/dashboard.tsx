@@ -147,7 +147,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     const pending = new Set(actions.filter((action) => action.status === "Planned").map(actionKey));
     const added = preview.filter((action) => !pending.has(actionKey(action)));
     if (!added.length) return setMessage("These actions are already in your schedule.");
-    setActions((current) => [...current, ...added.map((action) => ({ ...action, id: `${batchId}-${action.id}` }))]);
+    setActions((current) => [...added.map((action) => ({ ...action, id: `${batchId}-${action.id}` })), ...current]);
     const skipped = added.filter(({ status }) => status === "Skipped").length;
     finishSchedule(added.length - skipped, skipped);
   }
@@ -288,5 +288,5 @@ function TimeZoneSelect({ value, onChange }: { value: string; onChange: (value: 
 function ActionTable({ actions, timeZone, onCancel, busy }: { actions: Action[]; timeZone: string; onCancel?: (action: Action) => void; busy?: boolean }) {
   if (!actions.length) return <div className="empty compact"><CalendarDays size={22} /><strong>No actions on this schedule yet</strong></div>;
   return <div className="table-scroll"><table><thead><tr><th>Track / artist</th><th>Account</th><th>Action</th><th>Scheduled time</th><th>Status</th>{onCancel && <th><span className="sr-only">Controls</span></th>}</tr></thead>
-    <tbody>{[...actions].sort((a, b) => a.at.localeCompare(b.at)).map((action) => <tr key={action.id}><td>{action.track}</td><td>{action.account}</td><td>{action.kind}{action.comment && <small className="outcome action-comment">{action.comment}</small>}</td><td>{formatTime(action.at, timeZone)}</td><td><span className="pill">{action.status}</span>{action.error && <small className="outcome">{action.error}</small>}{action.executedAt && <small className="outcome">{formatTime(action.executedAt, timeZone)}</small>}</td>{onCancel && <td>{action.status === "Planned" && <Button className="text-button" disabled={busy} onClick={() => onCancel(action)}>Cancel</Button>}</td>}</tr>)}</tbody></table></div>;
+    <tbody>{actions.map((action) => <tr key={action.id}><td>{action.url.startsWith("https://") ? <a className="track-link" href={action.url} target="_blank" rel="noopener noreferrer">{action.track}</a> : action.track}</td><td>{action.account}</td><td>{action.kind}{action.comment && <small className="outcome action-comment">{action.comment}</small>}</td><td>{formatTime(action.at, timeZone)}</td><td><span className="pill">{action.status}</span>{action.error && <small className="outcome">{action.error}</small>}{action.executedAt && <small className="outcome">{formatTime(action.executedAt, timeZone)}</small>}</td>{onCancel && <td>{action.status === "Planned" && <Button className="text-button" disabled={busy} onClick={() => onCancel(action)}>Cancel</Button>}</td>}</tr>)}</tbody></table></div>;
 }
