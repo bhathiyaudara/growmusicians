@@ -47,6 +47,22 @@ export function parseTrack(value: string): Track | null {
   }
 }
 
+export function normalizeTrackLink(input: string): string | null {
+  if (input.length > 500) return null;
+  const value = input.trim();
+  const full = /^(?:www\.|on\.)?soundcloud\.com\//i.test(value) ? `https://${value}` : value;
+  const track = parseTrack(full);
+  if (track) return track.url;
+  try {
+    const url = new URL(full);
+    return url.origin === "https://on.soundcloud.com" && !url.username && !url.password && /^\/[a-z0-9_-]+\/?$/i.test(url.pathname)
+      ? `https://on.soundcloud.com${url.pathname}`
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export function planSchedule(tracks: Track[], targets: Account[], timing: Timing): Action[] {
   const start = DateTime.fromISO(timing.start, { zone: ZONE });
   if (!start.isValid || ![timing.accountGap, timing.trackGap, timing.removeAfter].every((value) => Number.isInteger(value) && value >= 0 && value <= 10080)) return [];

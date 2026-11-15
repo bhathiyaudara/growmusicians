@@ -1,6 +1,6 @@
 # Growmusicians Studio
 
-A private SoundCloud scheduler for reposts, auto-unreposts, likes, comments, and follows. The scheduler imports tracks, selects accounts, applies spacing and previews each action. Use the calendar for month and week views. Use the action log for printable proof and CSV export.
+A private SoundCloud scheduler for reposts, auto-unreposts, likes, comments, and follows. The Media step looks up public track links and searches SoundCloud as you type. The scheduler lets you select accounts, set spacing, and preview each action. Use the calendar for month and week views. Use the action log for printable proof and CSV export.
 
 ## Run locally
 

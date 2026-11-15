@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, ChevronDown, ChevronRight, ClipboardList, Clock3, Cloud, Headphones, Link2, ListChecks, Music2, Plus, Repeat2, Settings2, Users, X } from "lucide-react";
+import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, ChevronRight, ClipboardList, Clock3, Cloud, Headphones, ListChecks, Music2, Plus, Repeat2, Settings2, Users, X } from "lucide-react";
 import { DateTime } from "luxon";
 import dynamic from "next/dynamic";
 import { Button } from "./button";
-import { accounts, applyRepostHistory, defaultEngagement, examples, formatTime, parseTrack, planSchedule, ZONE, type Action, type Timing, type Track } from "./scheduler";
+import TrackPicker from "./track-picker";
+import { accounts, applyRepostHistory, defaultEngagement, formatTime, planSchedule, ZONE, type Action, type Timing, type Track } from "./scheduler";
 
 const Calendar = dynamic(() => import("./schedule-calendar"), { ssr: false });
 const steps = [
@@ -40,7 +41,6 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   const [step, setStep] = useState(0);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [targetNames, setTargetNames] = useState<string[]>([]);
-  const [input, setInput] = useState("");
   const [timing, setTiming] = useState<Timing>(defaults);
   const [actions, setActions] = useState<Action[]>([]);
   const [message, setMessage] = useState("");
@@ -93,26 +93,6 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   useEffect(() => {
     if (ready && !live) localStorage.setItem("gm-actions-v1", JSON.stringify(actions));
   }, [actions, ready, live]);
-
-  async function addTracks() {
-    const values = input.split(/[\s,]+/).filter(Boolean);
-    if (!values.length) return setMessage("Paste a SoundCloud track link to add it.");
-    const parsed = values.map(parseTrack);
-    if (parsed.some((track) => !track)) return setMessage("Enter full SoundCloud track links, one per line.");
-    const unique = Array.from(new Map([...tracks, ...parsed.filter((track) => track !== null)].map((track) => [track.url, track])).values());
-    if (unique.length > 15) return setMessage("Add up to 15 tracks per schedule.");
-    if (live) {
-      await run(async () => {
-        const result = await workspaceRequest<{ tracks: Track[] }>({ op: "import", urls: unique.map(({ url }) => url) });
-        setTracks([...new Map(result.tracks.map((track) => [track.urn, track])).values()]);
-        setInput("");
-      });
-      return;
-    }
-    setTracks(unique);
-    setInput("");
-    setMessage("");
-  }
 
   async function next() {
     if (step === 0 && tracks.length === 0) return setMessage("Add at least one track to continue.");
@@ -212,11 +192,8 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
           <div className="schedule-layout"><section className="panel wizard">
             <div className="panel-body">
               {step === 0 && <>
-                <h2>Add your media</h2><p>Paste the SoundCloud track links you want to schedule.</p>
-                <label htmlFor="media-url" className="field-label">SoundCloud track links</label>
-                <div className="input-wrap"><Link2 size={18} /><textarea id="media-url" placeholder="https://soundcloud.com/artist/track" value={input} onChange={(event) => setInput(event.target.value)} rows={2} /><Button className="secondary add" disabled={busy} onClick={addTracks}><Plus size={16} /> Add tracks</Button></div>
-                <div className="track-label"><strong>Track list</strong><span>{tracks.length} / 15 tracks</span></div>
-                {tracks.length ? <ul className="track-list">{tracks.map((track) => <li key={track.url}><span className="cover">{track.artwork?.startsWith("https://") ? <img src={track.artwork} alt="" width={37} height={37} /> : <Music2 size={19} />}</span><span><strong>{track.title}</strong><small>{track.artist ?? new URL(track.url).pathname.split("/")[1]}{track.duration ? ` · ${Math.floor(track.duration / 60000)}:${String(Math.floor(track.duration / 1000) % 60).padStart(2, "0")}` : ""}</small></span><Button className="icon-button" aria-label={`Remove ${track.title}`} onClick={() => setTracks((current) => current.filter(({ url }) => url !== track.url))}><X size={16} /></Button></li>)}</ul> : <div className="empty"><span className="empty-icon"><Music2 size={22} /></span><strong>No tracks added yet</strong><span>{live ? "Paste public SoundCloud track links above." : "Add a link above or try the workflow with a sample."}</span>{!live && <Button className="text-button" onClick={() => { setTracks(examples); setMessage(""); }}>Use sample track <ArrowRight size={14} /></Button>}</div>}
+                <h2>Add your media</h2><p>Find tracks on SoundCloud or paste one link per line.</p>
+                <TrackPicker live={live} tracks={tracks} onChange={(nextTracks) => { setTracks(nextTracks); setMessage(""); }} />
               </>}
               {step === 1 && <>
                 <h2>Select accounts</h2><p>{live ? "Choose the connected channels to include in this plan." : "Choose the sample channels to include in this plan."}</p>

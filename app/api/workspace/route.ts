@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { auth } from "../../../auth";
 import { db } from "../../../lib/db";
-import { accessFor, profileSchema, resolveTrack, setting, soundCloud, SoundCloudError } from "../../../lib/soundcloud";
-import { applyRepostHistory, parseTrack, planSchedule } from "../../../components/scheduler";
+import { accessFor, profileSchema, resolveTrack, searchTracks, setting, soundCloud, SoundCloudError } from "../../../lib/soundcloud";
+import { applyRepostHistory, normalizeTrackLink, parseTrack, planSchedule } from "../../../components/scheduler";
 
 const templateSettings = z.object({ accountGap: z.number().int().min(0).max(10080), trackGap: z.number().int().min(0).max(10080), removeAfter: z.literal([0, 12, 24, 48, 168]) });
 const engagement = z.object({
@@ -13,6 +13,7 @@ const engagement = z.object({
 const artistUrn = z.string().regex(/^soundcloud:users:\d+$/);
 const trackUrn = z.string().regex(/^soundcloud:tracks:\d+$/);
 const userInput = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("search-tracks"), query: z.string().trim().min(3).max(160) }),
   z.object({ op: z.literal("import"), urls: z.array(z.string().max(500)).min(1).max(15) }),
   z.object({ op: z.literal("schedule"), tracks: z.array(z.object({ url: z.string().max(500), title: z.string().min(1).max(500), urn: trackUrn, artist: z.string().max(200).optional(), artistUrn: artistUrn.optional() })).min(1).max(15), accounts: z.array(z.string()).min(1).max(25), timing: templateSettings.extend({ start: z.string().max(20), engagement: engagement.optional() }) }),
   z.object({ op: z.literal("cancel"), id: z.string() }),
@@ -44,14 +45,18 @@ export async function POST(request: Request) {
 
   try {
     switch (payload.op) {
-      case "import": {
-        const parsed = payload.urls.map(parseTrack);
-        if (parsed.some((track) => track === null)) return fail("Enter valid public SoundCloud track links.");
-        const account = await db.connectedSoundCloudAccount.findFirst({ where: { ownerId, access: { not: null } } });
-        if (!account) return fail("Connect a SoundCloud account before importing tracks.");
+      case "import":
+      case "search-tracks": {
+        const parsed = payload.op === "import" ? payload.urls.map(normalizeTrackLink) : [];
+        if (parsed.some((url) => url === null)) return fail("Enter valid public SoundCloud track links.");
+        const account = await db.connectedSoundCloudAccount.findFirst({
+          where: { ownerId, access: { not: null } }, select: { id: true }, orderBy: { updatedAt: "desc" },
+        });
+        if (!account) return fail("Connect a SoundCloud account before looking up tracks.");
         const token = await accessFor(account.id);
+        if (payload.op === "search-tracks") return Response.json({ tracks: await searchTracks(token, payload.query) });
         const tracks = [];
-        for (const track of parsed) if (track) tracks.push(await resolveTrack(token, track.url));
+        for (const url of new Set(parsed)) if (url) tracks.push(await resolveTrack(token, url));
         return Response.json({ tracks });
       }
       case "schedule": {
@@ -132,6 +137,11 @@ export async function POST(request: Request) {
       }
     }
   } catch (error) {
+    if (error instanceof SoundCloudError && (payload.op === "import" || payload.op === "search-tracks")) {
+      if (error.status === 404) return fail("SoundCloud could not find a public track for that link.", 404);
+      if (error.status === 401) return fail("Reconnect your SoundCloud account and try again.", 401);
+      if (error.status === 429) return fail("SoundCloud is rate limiting requests. Try again shortly.", 429);
+    }
     return error instanceof SoundCloudError ? fail(error.message, error.status === 429 ? 429 : 502) : fail("Could not complete the request. Check your settings or reconnect the account.", 500);
   }
 }

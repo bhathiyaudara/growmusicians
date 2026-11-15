@@ -98,13 +98,40 @@ export async function soundCloud(token: string, path: string, method = "GET", bo
 }
 
 export const profileSchema = z.object({ urn: z.string().regex(/^soundcloud:users:\d+$/), username: z.string().min(1), followers_count: z.number().int().nonnegative().optional(), avatar_url: z.url().nullable().optional() });
-const trackSchema = z.object({ urn: z.string().regex(/^soundcloud:tracks:\d+$/), title: z.string().min(1), artwork_url: z.url().nullable().optional(), duration: z.number().optional(), permalink_url: z.url(), user: z.object({ username: z.string(), urn: z.string().regex(/^soundcloud:users:\d+$/).optional() }).optional() });
+const trackSchema = z.object({
+  urn: z.string().regex(/^soundcloud:tracks:\d+$/),
+  title: z.string().min(1),
+  artwork_url: z.url().nullable().optional(),
+  duration: z.number().optional(),
+  permalink_url: z.url(),
+  sharing: z.string().optional(),
+  user: z.object({ username: z.string(), urn: z.string().regex(/^soundcloud:users:\d+$/).optional() }).optional(),
+});
+
+function trackMetadata(value: unknown) {
+  const parsed = trackSchema.safeParse(value);
+  if (!parsed.success || parsed.data.sharing === "private") return null;
+  const track = parsed.data;
+  const permalink = parseTrack(track.permalink_url);
+  if (!permalink) return null;
+  return { urn: track.urn, title: track.title, url: permalink.url, artwork: track.artwork_url, artist: track.user?.username, artistUrn: track.user?.urn, duration: track.duration };
+}
+
 export async function resolveTrack(token: string, url: string) {
   const response = await soundCloud(token, `/resolve?url=${encodeURIComponent(url)}`);
   const location = response.headers.get("location");
   const resolved = response.status === 302 && location ? await soundCloud(token, location) : response;
-  const track = trackSchema.parse(await resolved.json());
-  return { urn: track.urn, title: track.title, url: parseTrack(track.permalink_url)?.url ?? url, artwork: track.artwork_url, artist: track.user?.username, artistUrn: track.user?.urn, duration: track.duration };
+  const track = trackMetadata(await resolved.json());
+  if (!track) throw new SoundCloudError(404);
+  return track;
+}
+
+export async function searchTracks(token: string, query: string) {
+  const params = new URLSearchParams({ q: query, linked_partitioning: "true", limit: "8" });
+  const response = await soundCloud(token, `/tracks?${params}`);
+  const result = z.object({ collection: z.array(z.unknown()) }).parse(await response.json());
+  const tracks = result.collection.map(trackMetadata).filter((track) => track !== null);
+  return [...new Map(tracks.map((track) => [track.urn, track])).values()];
 }
 
 export async function alreadyReposted(token: string, urn: string) {
