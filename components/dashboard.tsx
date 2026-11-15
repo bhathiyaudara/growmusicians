@@ -5,7 +5,7 @@ import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, CalendarD
 import { DateTime } from "luxon";
 import dynamic from "next/dynamic";
 import { Button } from "./button";
-import { accounts, examples, formatTime, parseTrack, planSchedule, ZONE, type Action, type Template, type Timing, type Track } from "./scheduler";
+import { accounts, applyRepostHistory, defaultEngagement, examples, formatTime, parseTrack, planSchedule, ZONE, type Action, type Template, type Timing, type Track } from "./scheduler";
 
 const Calendar = dynamic(() => import("./schedule-calendar"), { ssr: false });
 const steps = [
@@ -68,7 +68,15 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     finally { setBusy(false); }
   }
   const targets = available.filter(({ id, name }) => targetNames.includes(id ?? name));
-  const preview = planSchedule(tracks, targets, timing);
+  const engagement = timing.engagement ?? defaultEngagement;
+  const draftActions = planSchedule(tracks, targets, timing);
+  const preview = engagement.removeDuplicates
+    ? applyRepostHistory(draftActions, actions.filter(({ kind, status, accountId, trackUrn }) => kind === "Repost" && status === "Completed" && accountId && trackUrn))
+    : draftActions;
+
+  function updateEngagement(update: Partial<NonNullable<Timing["engagement"]>>) {
+    setTiming((current) => ({ ...current, engagement: { ...defaultEngagement, ...current.engagement, ...update } }));
+  }
 
   useEffect(() => {
     if (live) {
@@ -119,7 +127,14 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   async function next() {
     if (step === 0 && tracks.length === 0) return setMessage("Add at least one track to continue.");
     if (step === 1 && targets.length === 0) return setMessage("Choose at least one account to continue.");
-    if (step === 2 && (!preview.length || DateTime.fromISO(timing.start, { zone: ZONE }) <= DateTime.now())) return setMessage("Choose a future start time and valid spacing.");
+    if (step === 2) {
+      if (![engagement.repost, engagement.like, engagement.comment, engagement.follow].some(Boolean)) return setMessage("Select at least one action.");
+      if (engagement.comment && targets.some(({ id, name }) => !engagement.sharedComment.trim() && !engagement.accountComments[id ?? name]?.trim())) {
+        return setMessage("Enter a shared comment or fill in a comment for each selected account.");
+      }
+      if (live && engagement.follow && tracks.some(({ artistUrn }) => !artistUrn)) return setMessage("Re-import tracks with a missing uploader before scheduling follows.");
+      if (!preview.length || DateTime.fromISO(timing.start, { zone: ZONE }) <= DateTime.now()) return setMessage("Choose a future start time and valid spacing.");
+    }
     if (step < 3) {
       setStep(step + 1);
       setMessage("");
@@ -128,10 +143,10 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     if (!preview.length || new Date(preview[0].at) <= new Date()) return setMessage("Choose a future start time in Timing.");
     if (live) {
       await run(async () => {
-        const result = await workspaceRequest<{ count: number }>({ op: "schedule", accounts: targets.map(({ id }) => id), tracks, timing });
-        if (!result.count) throw new Error("These actions are already in your schedule.");
+        const result = await workspaceRequest<{ count: number; skipped: number }>({ op: "schedule", accounts: targets.map(({ id }) => id), tracks, timing: { ...timing, engagement } });
+        if (!result.count && !result.skipped) throw new Error("These actions are already in your schedule.");
         await refreshWorkspace();
-        finishSchedule(result.count);
+        finishSchedule(result.count, result.skipped);
       });
       return;
     }
@@ -140,15 +155,17 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     const added = preview.filter((action) => !pending.has(actionKey(action)));
     if (!added.length) return setMessage("These actions are already in your schedule.");
     setActions((current) => [...current, ...added.map((action) => ({ ...action, id: `${batchId}-${action.id}` }))]);
-    finishSchedule(added.length);
+    const skipped = added.filter(({ status }) => status === "Skipped").length;
+    finishSchedule(added.length - skipped, skipped);
   }
 
-  function finishSchedule(count: number) {
+  function finishSchedule(count: number, skipped: number) {
     setView("Action log");
     setStep(0);
     setTracks([]);
     setTargetNames([]);
-    setMessage(`${count} planned actions saved.`);
+    setTiming((current) => ({ ...current, engagement: { ...defaultEngagement, ...current.engagement, sharedComment: "", accountComments: {} } }));
+    setMessage(`${count} planned actions saved.${skipped ? ` ${skipped} previous reposts skipped.` : ""}`);
   }
 
   function actionKey(action: Action) {
@@ -157,7 +174,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
 
   function exportCsv() {
     const cell = (value: string) => '"' + (/^[=+\-@\t\r]/.test(value) ? "'" : "") + value.replaceAll('"', '""') + '"';
-    const rows = [["Track", "Account", "Action", "Scheduled UTC", "Executed UTC", "Status", "Detail"], ...actions.map(({ track, account, kind, at, status, executedAt, error }) => [track, account, kind, at, executedAt ?? "", status, error ?? ""])];
+    const rows = [["Track / artist", "Account", "Action", "Scheduled UTC", "Executed UTC", "Status", "Detail", "Comment"], ...actions.map(({ track, account, kind, at, status, executedAt, error, comment }) => [track, account, kind, at, executedAt ?? "", status, error ?? "", comment ?? ""])];
     const url = URL.createObjectURL(new Blob([rows.map((row) => row.map(cell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
@@ -227,7 +244,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     <div className="main">
       <header className="topbar"><span>Workspace <ChevronRight size={14} /> <strong>{view}</strong></span>{live ? <a href="/api/auth/signout" className="mode button">Sign out</a> : <span className="mode"><i /> Preview mode</span>}</header>
       <main className="content">
-        <div className="heading"><div><h1>{view === "Create schedule" ? "Create a schedule" : view}</h1><p>{view === "Create schedule" ? "Plan SoundCloud reposts across your accounts." : { Calendar: "See planned actions in your local time.", "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow.", Templates: "Reuse your account spacing and auto-unrepost settings." }[view]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
+        <div className="heading"><div><h1>{view === "Create schedule" ? "Create a schedule" : view}</h1><p>{view === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: "See planned actions in your local time.", "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow.", Templates: "Reuse your account spacing and auto-unrepost settings." }[view]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
 
         {view === "Create schedule" && <>
           <ol className="stepper">{steps.map(({ name, detail, icon: Icon }, index) => <li key={name}><button type="button" className={index === step ? "current" : ""} disabled={index > step} aria-current={index === step ? "step" : undefined} onClick={() => { setStep(index); setMessage(""); }}><span className="step-icon">{index < step ? <Check size={18} /> : <Icon size={18} />}</span><span><strong>{name}</strong><small>{detail}</small></span></button></li>)}</ol>
@@ -251,16 +268,33 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
                   <label>Apply template<select defaultValue="" onChange={(event) => { const template = templates.find(({ name }) => name === event.target.value); if (template) setTiming({ ...timing, ...template }); }}><option value="">Choose template</option>{templates.map(({ name }) => <option key={name}>{name}</option>)}</select></label>
                   <label>Minutes between accounts<input type="number" min={0} max={10080} value={timing.accountGap} onChange={(event) => setTiming({ ...timing, accountGap: event.target.valueAsNumber || 0 })} /></label>
                   <label>Minutes between track batches<input type="number" min={0} max={10080} value={timing.trackGap} onChange={(event) => setTiming({ ...timing, trackGap: event.target.valueAsNumber || 0 })} /></label>
-                  <label>Auto-unrepost<select value={timing.removeAfter} onChange={(event) => setTiming({ ...timing, removeAfter: Number(event.target.value) })}><option value={0}>Never</option><option value={12}>After 12 hours</option><option value={24}>After 24 hours</option><option value={48}>After 48 hours</option><option value={168}>After 7 days</option></select></label>
+                  <label>Auto-unrepost<select disabled={!engagement.repost} value={timing.removeAfter} onChange={(event) => setTiming({ ...timing, removeAfter: Number(event.target.value) })}><option value={0}>Never</option><option value={12}>After 12 hours</option><option value={24}>After 24 hours</option><option value={48}>After 48 hours</option><option value={168}>After 7 days</option></select></label>
                 </div>
+                <fieldset className="action-options">
+                  <legend>Actions</legend>
+                  <div className="option-items">
+                    <label><input type="checkbox" checked={engagement.repost} onChange={(event) => updateEngagement({ repost: event.target.checked })} /> Repost</label>
+                    <label><input type="checkbox" checked={engagement.like} onChange={(event) => updateEngagement({ like: event.target.checked })} /> Like tracks</label>
+                    <label><input type="checkbox" checked={engagement.comment} onChange={(event) => updateEngagement({ comment: event.target.checked })} /> Comment</label>
+                    <label><input type="checkbox" checked={engagement.follow} onChange={(event) => updateEngagement({ follow: event.target.checked })} /> Follow track uploaders</label>
+                  </div>
+                  {engagement.comment && <div className="comment-options">
+                    <label>Shared comment<textarea rows={2} maxLength={1000} value={engagement.sharedComment} onChange={(event) => updateEngagement({ sharedComment: event.target.value })} /></label>
+                    <details><summary>Override the comment per account</summary>
+                      {targets.map(({ id, name }) => <label key={id ?? name}>Comment for {name}<textarea maxLength={1000} rows={2} value={engagement.accountComments[id ?? name] ?? ""} onChange={(event) => updateEngagement({ accountComments: { ...engagement.accountComments, [id ?? name]: event.target.value } })} /></label>)}
+                    </details>
+                  </div>}
+                  <label className="dedupe-option"><input type="checkbox" disabled={!engagement.repost} checked={engagement.removeDuplicates} aria-describedby="duplicate-help" onChange={(event) => updateEngagement({ removeDuplicates: event.target.checked })} /> Remove duplicates</label>
+                  <small id="duplicate-help">Skip a repost if this account already reposted the track in a previous schedule, even if it was later removed.</small>
+                </fieldset>
               </>}
-              {step === 3 && <><h2>Review your schedule</h2><p>Confirm the account, track, and planned time for each action.</p><ActionTable actions={preview} /></>}
+              {step === 3 && <><h2>Review your schedule</h2><p>Review the account, target, action, time, and exact comment before saving.</p><ActionTable actions={preview} /></>}
               {message && <p className="feedback" role="status">{message}</p>}
             </div>
             <footer className="wizard-footer">{step > 0 ? <Button className="secondary" onClick={() => { setStep(step - 1); setMessage(""); }}><ArrowLeft size={16} /> Back</Button> : <span>Step 1 of 4</span>}<Button className="primary" disabled={busy} onClick={next}>{step === 3 ? "Save schedule" : `Continue to ${steps[step + 1].name.toLowerCase()}`} {step === 3 ? <Check size={16} /> : <ArrowRight size={16} />}</Button></footer>
           </section>
           <aside className="panel overview"><div className="overview-title"><span className="overview-icon"><Activity size={17} /></span><div><h2>Schedule overview</h2><small>Updates as you build</small></div></div>
-            <dl><div><dt><Music2 size={16} /> Tracks</dt><dd>{tracks.length}</dd></div><div><dt><Users size={16} /> Accounts</dt><dd>{targets.length}</dd></div><div><dt><Repeat2 size={16} /> Planned actions</dt><dd>{preview.length}</dd></div></dl>
+            <dl><div><dt><Music2 size={16} /> Tracks</dt><dd>{tracks.length}</dd></div><div><dt><Users size={16} /> Accounts</dt><dd>{targets.length}</dd></div><div><dt><Repeat2 size={16} /> Planned actions</dt><dd>{preview.filter(({ status }) => status === "Planned").length}</dd></div></dl>
             <div className="timezone"><Clock3 size={16} /><div><strong>Schedule timezone</strong><small>Asia/Colombo · UTC+05:30</small></div></div>
           </aside></div>
         </>}
@@ -280,6 +314,6 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
 
 function ActionTable({ actions, onCancel }: { actions: Action[]; onCancel?: (action: Action) => void }) {
   if (!actions.length) return <div className="empty compact"><CalendarDays size={22} /><strong>No actions on this schedule yet</strong></div>;
-  return <div className="table-scroll"><table><thead><tr><th>Track</th><th>Account</th><th>Action</th><th>Scheduled time</th><th>Status</th>{onCancel && <th><span className="sr-only">Controls</span></th>}</tr></thead>
-    <tbody>{[...actions].sort((a, b) => a.at.localeCompare(b.at)).map((action) => <tr key={action.id}><td>{action.track}</td><td>{action.account}</td><td>{action.kind}</td><td>{formatTime(action.at)}</td><td><span className="pill">{action.status}</span>{action.error && <small className="outcome">{action.error}</small>}{action.executedAt && <small className="outcome">{formatTime(action.executedAt)}</small>}</td>{onCancel && <td>{action.status === "Planned" && <Button className="text-button" onClick={() => onCancel(action)}>Cancel</Button>}</td>}</tr>)}</tbody></table></div>;
+  return <div className="table-scroll"><table><thead><tr><th>Track / artist</th><th>Account</th><th>Action</th><th>Scheduled time</th><th>Status</th>{onCancel && <th><span className="sr-only">Controls</span></th>}</tr></thead>
+    <tbody>{[...actions].sort((a, b) => a.at.localeCompare(b.at)).map((action) => <tr key={action.id}><td>{action.track}</td><td>{action.account}</td><td>{action.kind}{action.comment && <small className="outcome action-comment">{action.comment}</small>}</td><td>{formatTime(action.at)}</td><td><span className="pill">{action.status}</span>{action.error && <small className="outcome">{action.error}</small>}{action.executedAt && <small className="outcome">{formatTime(action.executedAt)}</small>}</td>{onCancel && <td>{action.status === "Planned" && <Button className="text-button" onClick={() => onCancel(action)}>Cancel</Button>}</td>}</tr>)}</tbody></table></div>;
 }

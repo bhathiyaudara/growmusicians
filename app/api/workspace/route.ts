@@ -1,14 +1,20 @@
 import { z } from "zod";
 import { auth } from "../../../auth";
 import { db } from "../../../lib/db";
-import { accessFor, profileSchema, resolveTrack, soundCloud, SoundCloudError } from "../../../lib/soundcloud";
-import { parseTrack, planSchedule } from "../../../components/scheduler";
+import { accessFor, profileSchema, resolveTrack, setting, soundCloud, SoundCloudError } from "../../../lib/soundcloud";
+import { applyRepostHistory, parseTrack, planSchedule } from "../../../components/scheduler";
 
 const templateSettings = z.object({ accountGap: z.number().int().min(0).max(10080), trackGap: z.number().int().min(0).max(10080), removeAfter: z.literal([0, 12, 24, 48, 168]) });
+const engagement = z.object({
+  repost: z.boolean(), like: z.boolean(), follow: z.boolean(), comment: z.boolean(),
+  removeDuplicates: z.boolean(), sharedComment: z.string().trim().max(1000),
+  accountComments: z.record(z.string(), z.string().trim().max(1000)),
+});
+const artistUrn = z.string().regex(/^soundcloud:users:\d+$/);
 const trackUrn = z.string().regex(/^soundcloud:tracks:\d+$/);
 const userInput = z.discriminatedUnion("op", [
   z.object({ op: z.literal("import"), urls: z.array(z.string().max(500)).min(1).max(15) }),
-  z.object({ op: z.literal("schedule"), tracks: z.array(z.object({ url: z.string().max(500), title: z.string().min(1).max(500), urn: trackUrn })).min(1).max(15), accounts: z.array(z.string()).min(1).max(25), timing: templateSettings.extend({ start: z.string().max(20) }) }),
+  z.object({ op: z.literal("schedule"), tracks: z.array(z.object({ url: z.string().max(500), title: z.string().min(1).max(500), urn: trackUrn, artist: z.string().max(200).optional(), artistUrn: artistUrn.optional() })).min(1).max(15), accounts: z.array(z.string()).min(1).max(25), timing: templateSettings.extend({ start: z.string().max(20), engagement: engagement.optional() }) }),
   z.object({ op: z.literal("cancel"), id: z.string() }),
   z.object({ op: z.literal("refresh"), id: z.string() }),
   z.object({ op: z.literal("disconnect"), id: z.string() }),
@@ -25,13 +31,13 @@ export async function GET() {
     db.scheduledAction.findMany({ where: { account: { ownerId } }, include: { account: { select: { name: true } } }, orderBy: { at: "asc" } }),
     db.autoTemplate.findMany({ where: { ownerId }, select: { name: true, accountGap: true, trackGap: true, removeAfter: true }, orderBy: { name: "asc" } }),
   ]);
-  return Response.json({ accounts, actions: actions.map((action) => ({ id: action.id, track: action.track, account: action.account.name, url: action.url, kind: action.kind, at: action.at, status: action.status, error: action.error, executedAt: action.executedAt })), templates });
+  return Response.json({ accounts, actions: actions.map((action) => ({ id: action.id, track: action.track, account: action.account.name, url: action.url, kind: action.kind, at: action.at, status: action.status, error: action.error, executedAt: action.executedAt, accountId: action.accountId, trackUrn: action.trackUrn, comment: action.comment })), templates });
 }
 
 export async function POST(request: Request) {
   const ownerId = (await auth())?.ownerId;
   if (!ownerId) return fail("Sign in first.", 401);
-  if (request.headers.get("origin") !== new URL(request.url).origin) return fail("Origin rejected.", 403);
+  if (request.headers.get("origin") !== new URL(setting("AUTH_URL")).origin) return fail("Origin rejected.", 403);
   const input = userInput.safeParse(await request.json().catch(() => null));
   if (!input.success) return fail("Check the submitted values.");
   const payload = input.data;
@@ -56,22 +62,36 @@ export async function POST(request: Request) {
         if (accounts.length !== ids.length) return fail("One or more accounts are unavailable.");
         const tracks = [...new Map(payload.tracks.map((track) => [track.urn, track])).values()];
         if (tracks.some((track) => !parseTrack(track.url))) return fail("Import valid tracks first.");
+        const options = payload.timing.engagement;
+        if (options?.comment && accounts.some(({ id }) => !options.accountComments[id] && !options.sharedComment)) return fail("Enter a comment for each selected account or supply a shared comment.");
+        if (options?.follow && tracks.some((track) => !track.artistUrn)) return fail("Re-import tracks whose uploader could not be identified before scheduling follows.");
         const plan = planSchedule(tracks, accounts.map(({ id, name, followers }) => ({ id, name, followers, initials: "", color: "" })), payload.timing);
-        if (!plan.length || new Date(plan[0].at) <= new Date()) return fail("Choose a future start time.");
-        const batch = plan.filter((action) => action.kind === "Repost").map((action) => {
-          const [trackIndex, accountIndex] = action.id.split("-").map(Number);
-          const track = tracks[trackIndex];
-          return { accountId: accounts[accountIndex].id, trackUrn: track.urn, track: track.title, url: track.url, kind: "Repost" as const, at: action.at, dueAt: action.at, removeAfter: payload.timing.removeAfter };
-        });
-        const count = await db.$transaction(async (tx) => {
+        if (!plan.length) return fail("Select at least one action and a valid start time.");
+        if (new Date(plan[0].at) <= new Date()) return fail("Choose a future start time.");
+        const removeDuplicates = Boolean(options?.removeDuplicates);
+        const result = await db.$transaction(async (tx) => {
+          const history = removeDuplicates && options?.repost ? await tx.scheduledAction.findMany({
+            where: { accountId: { in: ids }, trackUrn: { in: tracks.map(({ urn }) => urn) }, kind: "Repost", status: "Completed" },
+            select: { accountId: true, trackUrn: true },
+            distinct: ["accountId", "trackUrn"],
+          }) : [];
+          const batch = applyRepostHistory(plan, history).filter(({ kind }) => kind !== "Unrepost").map((action) => ({
+            accountId: action.accountId!, trackUrn: action.trackUrn!, track: action.track, url: action.url,
+            kind: action.kind, at: action.at, dueAt: action.at, status: action.status, error: action.error,
+            targetUrn: action.targetUrn, comment: action.comment,
+            removeDuplicates: action.kind === "Repost" && removeDuplicates,
+            removeAfter: action.kind === "Repost" ? payload.timing.removeAfter : null,
+          }));
           const created = await tx.scheduledAction.createManyAndReturn({ data: batch, skipDuplicates: true });
-          if (payload.timing.removeAfter) await tx.scheduledAction.createMany({ skipDuplicates: true, data: created.map((repost) => {
+          const removals = created.filter(({ kind, status, removeAfter }) => kind === "Repost" && status === "Planned" && removeAfter).map((repost) => {
             const at = new Date(repost.at.getTime() + payload.timing.removeAfter * 3600000);
-            return { parentId: repost.id, accountId: repost.accountId, trackUrn: repost.trackUrn, track: repost.track, url: repost.url, kind: "Unrepost", at, dueAt: at };
-          }) });
-          return created.length;
+            return { parentId: repost.id, accountId: repost.accountId, trackUrn: repost.trackUrn, track: repost.track, url: repost.url, kind: "Unrepost" as const, at, dueAt: at };
+          });
+          const children = removals.length ? await tx.scheduledAction.createMany({ data: removals, skipDuplicates: true }) : { count: 0 };
+          const skipped = created.filter(({ status }) => status === "Skipped").length;
+          return { count: created.length - skipped + children.count, skipped };
         });
-        return Response.json({ count });
+        return Response.json(result);
       }
       case "cancel": {
         await db.$transaction(async (tx) => {

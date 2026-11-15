@@ -143,3 +143,17 @@ td:nth-child(4) { white-space: nowrap; }
 
 .outcome { display: block; color: var(--muted); margin-top: 4px; }
 .avatar img, .cover img { border-radius: inherit; object-fit: cover; }
+
+.action-options { border: 1px solid var(--line); border-radius: 10px; margin-top: 23px; padding: 13px; min-width: 0; }
+.action-options legend { padding-inline: 6px; font-size: 14px; font-weight: 650; }
+.option-items { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 10px; }
+.option-items label, .dedupe-option { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.action-options input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; accent-color: var(--accent); }
+.dedupe-option { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.action-options small { display: block; color: var(--muted); font-size: 12px; margin: 3px 0 0 24px; }
+.comment-options { display: grid; gap: 9px; margin-top: 12px; }
+.comment-options label { display: grid; gap: 5px; font-size: 13px; }
+.comment-options textarea { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 7px; background: #121218; padding: 8px; }
+.comment-options summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.comment-options details label { margin-top: 8px; }
+.action-comment { max-width: 25ch; overflow-wrap: anywhere; white-space: pre-wrap; }

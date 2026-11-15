@@ -37,8 +37,8 @@ async function processAction(id: string) {
   }
 
   const now = Date.now();
-  if (action.kind === "Repost" && now - action.at.getTime() > day) {
-    await finish("Skipped", "The planned repost is more than 24 hours overdue.");
+  if (action.kind !== "Unrepost" && now - action.at.getTime() > day) {
+    await finish("Skipped", "The planned action is more than 24 hours overdue.");
     return;
   }
 
@@ -49,18 +49,37 @@ async function processAction(id: string) {
     db.scheduledAction.count({ where: { triedAt: { gte: new Date(now - day) } } }),
   ]);
   if (pause && pause.resetsAt.getTime() > now) return postpone(id, pause.resetsAt, "Waiting for SoundCloud’s rate limit to reset.");
-  if (hourly >= 4 || daily >= 16 || shared >= 250) return postpone(id, new Date(now + (hourly >= 4 ? 15 * 60_000 : hour)), "Waiting for the repost capacity to reset.");
+  if (hourly >= 4 || daily >= 16 || shared >= 250) return postpone(id, new Date(now + (hourly >= 4 ? 15 * 60_000 : hour)), "Waiting for the action capacity to reset.");
+
+  if (action.kind === "Repost" && action.removeDuplicates) {
+    const previous = await db.scheduledAction.findFirst({
+      where: { accountId: action.accountId, trackUrn: action.trackUrn, kind: "Repost", status: "Completed" },
+      select: { id: true },
+    });
+    if (previous) {
+      await finish("Skipped", "This account reposted the track in a previous schedule.");
+      return;
+    }
+  }
+  if (action.kind === "Follow" && action.targetUrn === action.account.urn) {
+    await finish("Skipped", "An account cannot follow itself.");
+    return;
+  }
 
   const token = await accessFor(action.accountId);
-  const exists = await alreadyReposted(token, action.trackUrn);
-  if (action.kind === "Repost" && exists) {
-    await finish("Skipped", "This track already has a repost on the account.");
-    return;
+  if (action.kind === "Repost" || action.kind === "Unrepost") {
+    const exists = await alreadyReposted(token, action.trackUrn);
+    if (action.kind === "Repost" && exists) {
+      await finish("Skipped", "This track already has a repost on the account.");
+      return;
+    }
+    if (action.kind === "Unrepost" && !exists) {
+      await finish("Skipped", "The repost is already absent.");
+      return;
+    }
   }
-  if (action.kind === "Unrepost" && !exists) {
-    await finish("Skipped", "The repost is already absent.");
-    return;
-  }
+  if (action.kind === "Comment" && !action.comment) throw new UnrecoverableError("Missing comment text.");
+  if (action.kind === "Follow" && !action.targetUrn) throw new UnrecoverableError("Missing artist account.");
 
   const claimed = await db.scheduledAction.updateMany({
     where: { id, status: "Planned", account: { access: { not: null } } },
@@ -68,7 +87,15 @@ async function processAction(id: string) {
   });
   if (!claimed.count) return;
   try {
-    const response = await soundCloud(token, `/reposts/tracks/${encodeURIComponent(action.trackUrn)}`, action.kind === "Repost" ? "POST" : "DELETE");
+    const track = encodeURIComponent(action.trackUrn);
+    const request = {
+      Repost: { path: `/reposts/tracks/${track}`, method: "POST" },
+      Unrepost: { path: `/reposts/tracks/${track}`, method: "DELETE" },
+      Like: { path: `/likes/tracks/${track}`, method: "POST" },
+      Comment: { path: `/tracks/${track}/comments`, method: "POST", body: { comment: { body: action.comment } } },
+      Follow: { path: `/me/followings/${encodeURIComponent(action.targetUrn ?? "")}`, method: "PUT" },
+    }[action.kind];
+    const response = await soundCloud(token, request.path, request.method, request.body);
     if (action.kind === "Repost" && response.status !== 201) {
       await finish("Skipped", "SoundCloud did not confirm creation of a new repost.");
       return;
@@ -107,11 +134,11 @@ async function main() {
       if (!terminal) throw error;
       const message = error instanceof UnrecoverableError || error instanceof SoundCloudError ? error.message : "The worker could not verify the action.";
       await db.scheduledAction.updateMany({ where: { id: job.data.id, status: { in: ["Running", "Planned"] } }, data: { status: "Failed", error: message } });
-      await failed.add("failed-repost", { actionId: job.data.id, message }, { jobId: job.id });
+      await failed.add("failed-action", { actionId: job.data.id, message }, { jobId: job.id });
       throw new UnrecoverableError(message);
     }
   }, { connection: redis, concurrency: 1 });
-  worker.on("error", (error) => console.error("Repost worker error", error.name));
+  worker.on("error", (error) => console.error("SoundCloud worker error", error.name));
   let stopping = false;
   const stop = () => { stopping = true; };
   process.once("SIGTERM", stop);
@@ -128,7 +155,7 @@ async function main() {
           orderBy: { dueAt: "asc" }, take: 250,
         });
         await queue.addBulk(upcoming.map(({ id, dueAt }) => ({
-          name: "soundcloud-repost", data: { id }, opts: {
+          name: "soundcloud-action", data: { id }, opts: {
             jobId: `${id}-${dueAt.getTime()}`, delay: Math.max(0, dueAt.getTime() - Date.now()),
             attempts: 4, backoff: { type: "exponential", delay: 5000 },
             removeOnComplete: { age: 86400, count: 5000 }, removeOnFail: { age: 604800, count: 5000 },

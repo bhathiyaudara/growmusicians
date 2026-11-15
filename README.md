@@ -1,6 +1,6 @@
 # Growmusicians Studio
 
-A private SoundCloud repost planner. The scheduler imports tracks, selects accounts, applies spacing or a template and previews each action. Use the calendar for month and week views. Use the action log for printable proof and CSV export.
+A private SoundCloud scheduler for reposts, auto-unreposts, likes, comments, and follows. The scheduler imports tracks, selects accounts, applies spacing or a template and previews each action. Use the calendar for month and week views. Use the action log for printable proof and CSV export.
 
 ## Run locally
 
@@ -30,4 +30,4 @@ Browser → Vercel / Next.js → Auth.js session
 
 PostgreSQL stores canonical schedule rows and encrypted SoundCloud tokens. The worker scans due rows into BullMQ with stable job IDs. An associated unrepost becomes eligible only after the worker receives a successful create response for the original repost. Its timer starts from the recorded completion time. The worker observes local action caps and pauses on SoundCloud rate-limit responses. Failed actions appear in the action log and permanent queue failures are sent to a failed-job queue. If a write times out and its outcome is uncertain, check SoundCloud before scheduling the action again.
 
-Live OAuth and writes need testing with an authorized SoundCloud account. SoundCloud's OpenAPI specification currently marks the track unrepost endpoint deprecated. Verify it with your registered app before relying on auto-unrepost. Like, follow, comment, download gates and credit exchange are outside this repost-first release.
+Live OAuth and writes need testing with an authorized SoundCloud account. SoundCloud's OpenAPI specification currently marks the track unrepost endpoint deprecated. Verify it with your registered app before relying on auto-unrepost. Timing lets you choose actions and review exact comment text before saving. Follows target track uploaders. Remove duplicates checks completed repost history for the same account and track. Download gates and credit exchange are outside the scheduler.

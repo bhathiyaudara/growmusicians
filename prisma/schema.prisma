@@ -44,6 +44,9 @@ model AutoTemplate {
 enum ActionKind {
   Repost
   Unrepost
+  Like
+  Comment
+  Follow
 }
 
 enum ActionStatus {
@@ -74,8 +77,12 @@ model ScheduledAction {
   error       String?
   triedAt     DateTime?
   removeAfter Int?
+  targetUrn   String?
+  comment     String?
+  removeDuplicates Boolean @default(false)
 
   @@unique([accountId, trackUrn, kind, at])
+  @@index([accountId, trackUrn, kind, status])
   @@index([status, dueAt])
   @@index([triedAt])
   @@index([accountId, triedAt])

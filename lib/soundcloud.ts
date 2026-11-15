@@ -88,23 +88,23 @@ async function claimRequest() {
   if (!rows.length) throw new SoundCloudError(429, new Date(Date.now() + 60_000));
 }
 
-export async function soundCloud(token: string, path: string, method = "GET") {
+export async function soundCloud(token: string, path: string, method = "GET", body?: object) {
   const url = new URL(path, API);
   if (url.origin !== API) throw new Error("Invalid SoundCloud API location");
   await claimRequest();
-  const response = await fetch(url, { method, headers: { Authorization: `OAuth ${token}`, Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(8000), cache: "no-store" });
+  const response = await fetch(url, { method, headers: { Authorization: `OAuth ${token}`, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined, redirect: "manual", signal: AbortSignal.timeout(8000), cache: "no-store" });
   if (!response.ok && !(url.pathname === "/resolve" && method === "GET" && response.status === 302)) throw new SoundCloudError(response.status, retryDate(response.headers));
   return response;
 }
 
 export const profileSchema = z.object({ urn: z.string().regex(/^soundcloud:users:\d+$/), username: z.string().min(1), followers_count: z.number().int().nonnegative().optional(), avatar_url: z.url().nullable().optional() });
-const trackSchema = z.object({ urn: z.string().regex(/^soundcloud:tracks:\d+$/), title: z.string().min(1), artwork_url: z.url().nullable().optional(), duration: z.number().optional(), permalink_url: z.url(), user: z.object({ username: z.string() }).optional() });
+const trackSchema = z.object({ urn: z.string().regex(/^soundcloud:tracks:\d+$/), title: z.string().min(1), artwork_url: z.url().nullable().optional(), duration: z.number().optional(), permalink_url: z.url(), user: z.object({ username: z.string(), urn: z.string().regex(/^soundcloud:users:\d+$/).optional() }).optional() });
 export async function resolveTrack(token: string, url: string) {
   const response = await soundCloud(token, `/resolve?url=${encodeURIComponent(url)}`);
   const location = response.headers.get("location");
   const resolved = response.status === 302 && location ? await soundCloud(token, location) : response;
   const track = trackSchema.parse(await resolved.json());
-  return { urn: track.urn, title: track.title, url: parseTrack(track.permalink_url)?.url ?? url, artwork: track.artwork_url, artist: track.user?.username, duration: track.duration };
+  return { urn: track.urn, title: track.title, url: parseTrack(track.permalink_url)?.url ?? url, artwork: track.artwork_url, artist: track.user?.username, artistUrn: track.user?.urn, duration: track.duration };
 }
 
 export async function alreadyReposted(token: string, urn: string) {
