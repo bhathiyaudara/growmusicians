@@ -7,6 +7,7 @@ export async function GET(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code")?.trim() ?? "";
 
   if (!email || !/^\d{6}$/.test(code)) {
+    redirect.pathname = "/settings";
     redirect.searchParams.set("verified", "invalid");
     return NextResponse.redirect(redirect, { headers: { "Cache-Control": "no-store" } });
   }
@@ -24,6 +25,7 @@ export async function GET(request: NextRequest) {
       !user.verificationExpiresAt ||
       user.verificationExpiresAt.getTime() <= Date.now()
     ) {
+      redirect.pathname = "/settings";
       redirect.searchParams.set("verified", "invalid");
       return NextResponse.redirect(redirect, { headers: { "Cache-Control": "no-store" } });
     }
@@ -36,9 +38,11 @@ export async function GET(request: NextRequest) {
         verificationExpiresAt: null,
       },
     });
+    redirect.pathname = "/schedule";
     redirect.searchParams.set("verified", "1");
     return NextResponse.redirect(redirect, { headers: { "Cache-Control": "no-store" } });
   } catch {
+    redirect.pathname = "/settings";
     redirect.searchParams.set("verified", "invalid");
     return NextResponse.redirect(redirect, { headers: { "Cache-Control": "no-store" } });
   }

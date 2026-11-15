@@ -18,7 +18,7 @@ export async function GET(request: NextRequest) {
       select: { email: true, emailVerified: true },
     });
     if (!user?.email || !user.emailVerified) {
-      return NextResponse.redirect(new URL("/?verify=required", setting("AUTH_URL")), {
+      return NextResponse.redirect(new URL("/settings?verify=required", setting("AUTH_URL")), {
         headers: { "Cache-Control": "no-store" },
       });
     }

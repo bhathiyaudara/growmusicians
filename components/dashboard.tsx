@@ -16,15 +16,33 @@ const steps = [
   { name: "Settings", detail: "Timing and actions", icon: Settings2 },
   { name: "Review", detail: "Confirm schedule", icon: ListChecks },
 ];
-const nav = [
-  { name: "Create schedule", icon: Plus },
-  { name: "Calendar", icon: CalendarDays },
-  { name: "Action log", icon: ClipboardList },
-  { name: "Accounts", icon: Users },
-  { name: "Account settings", icon: Settings2 },
-  { name: "Super admin", icon: Shield },
+export const nav = [
+  { name: "Create schedule", path: "/schedule", icon: Plus },
+  { name: "Calendar", path: "/calendar", icon: CalendarDays },
+  { name: "Action log", path: "/action-log", icon: ClipboardList },
+  { name: "Accounts", path: "/accounts", icon: Users },
+  { name: "Account settings", path: "/settings", icon: Settings2 },
+  { name: "Super admin", path: "/super-admin", icon: Shield },
 ] as const;
-type View = typeof nav[number]["name"];
+export type View = typeof nav[number]["name"];
+
+export function viewFromSlug(slug?: string): View | null {
+  switch (slug) {
+    case "schedule": return "Create schedule";
+    case "calendar": return "Calendar";
+    case "action-log": return "Action log";
+    case "accounts": return "Accounts";
+    case "settings": return "Account settings";
+    case "super-admin":
+    case "admin":
+      return "Super admin";
+    default: return null;
+  }
+}
+
+export function pathForView(view: View): string {
+  return nav.find((item) => item.name === view)?.path ?? "/schedule";
+}
 type UserProfile = {
   id?: string;
   email: string;
@@ -74,8 +92,8 @@ async function workspaceRequest<T>(body?: object): Promise<T> {
   return result;
 }
 
-export default function Dashboard({ live = false }: { live?: boolean }) {
-  const [view, setView] = useState<View>("Create schedule");
+export default function Dashboard({ live = false, initialView = "Create schedule" }: { live?: boolean; initialView?: View }) {
+  const [view, setView] = useState<View>(initialView);
   const [step, setStep] = useState(0);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [targetNames, setTargetNames] = useState<string[]>([]);
@@ -129,16 +147,42 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     setTiming((current) => ({ ...current, engagement: { ...defaultEngagement, ...current.engagement, ...update } }));
   }
 
+  function navigateView(nextView: View, replace = false) {
+    setView(nextView);
+    setMessage("");
+    const nextPath = pathForView(nextView);
+    if (typeof window !== "undefined" && window.location.pathname !== nextPath) {
+      window.history[replace ? "replaceState" : "pushState"](null, "", nextPath);
+    }
+  }
+
+  useEffect(() => {
+    setView(initialView);
+  }, [initialView]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const slug = window.location.pathname.replace(/^\/+|\/+$/g, "");
+      setView(slug ? (viewFromSlug(slug) ?? "Create schedule") : "Create schedule");
+      setMessage("");
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
   useEffect(() => {
     if (live) {
       const params = new URLSearchParams(window.location.search);
       const oauth = params.get("oauth");
       const verified = params.get("verified");
       const verify = params.get("verify");
-      if (oauth) setView("Accounts");
-      if (verify === "required") setView("Account settings");
+      let targetView = initialView;
+      if (oauth) targetView = "Accounts";
+      else if (verify === "required" || verified === "invalid") targetView = "Account settings";
+      else if (verified === "1") targetView = "Create schedule";
+      if (targetView !== initialView) setView(targetView);
       if (oauth || verified || verify) {
-        window.history.replaceState(null, "", "/");
+        window.history.replaceState(null, "", pathForView(targetView));
       }
       void refreshWorkspace().then(() => {
         if (oauth) setMessage(oauth === "connected" ? "SoundCloud account connected." : "Could not connect the SoundCloud account.");
@@ -160,7 +204,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     const timeZone = isTimeZone(savedZone) ? savedZone : isTimeZone(browserZone) ? browserZone : ZONE;
     setTiming((current) => ({ ...current, ...currentStart(timeZone) }));
     setReady(true);
-  }, [live]);
+  }, [live, initialView]);
 
   useEffect(() => {
     if (ready && !live) localStorage.setItem("gm-actions-v1", JSON.stringify(actions));
@@ -220,7 +264,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   }
 
   function finishSchedule(count: number, skipped: number) {
-    setView("Action log");
+    navigateView("Action log");
     setStep(0);
     setTracks([]);
     setTargetNames([]);
@@ -370,15 +414,43 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   const displayCode = fallbackCode || profile.pendingVerificationCode || "";
   const countryOptions = countries.includes(profile.country) || !profile.country ? countries : [profile.country, ...countries];
 
+  useEffect(() => {
+    if (!live || !workspaceLoaded) return;
+    if (requiresVerification && window.location.pathname !== "/settings") {
+      window.history.replaceState(null, "", "/settings");
+    } else if (!profile.isAdmin && view === "Super admin" && window.location.pathname !== "/schedule") {
+      window.history.replaceState(null, "", "/schedule");
+    }
+  }, [live, workspaceLoaded, requiresVerification, profile.isAdmin, view]);
+
   return <div className="workspace">
     <aside className="sidebar">
       <div className="brand"><div className="brand-icon"><AudioLines size={22} /></div><span>grow<span>musicians</span><small>STUDIO</small></span></div>
       <div className="nav-label">WORKSPACE</div>
-      <nav aria-label="Workspace">{visibleNav.map(({ name, icon: Icon }) => {
+      <nav aria-label="Workspace">{visibleNav.map(({ name, path, icon: Icon }) => {
         const locked = requiresVerification && name !== "Account settings";
-        return <button type="button" key={name} disabled={locked} title={locked ? "Add and verify your email first" : undefined} className={name === activeView ? "nav-item active" : "nav-item"} aria-current={name === activeView ? "page" : undefined} onClick={() => { if (locked) return; setView(name); setMessage(""); if (live) void run(refreshWorkspace); }}><Icon size={17} /> <span>{name}</span>{name === activeView && <ChevronRight size={14} className="nav-arrow" />}</button>;
+        if (locked) {
+          return <button type="button" key={name} disabled title="Add and verify your email first" className="nav-item"><Icon size={17} /> <span>{name}</span></button>;
+        }
+        return (
+          <a
+            key={name}
+            href={path}
+            className={name === activeView ? "nav-item active" : "nav-item"}
+            aria-current={name === activeView ? "page" : undefined}
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+              event.preventDefault();
+              navigateView(name);
+              if (live) void run(refreshWorkspace);
+            }}
+          >
+            <Icon size={17} /> <span>{name}</span>
+            {name === activeView && <ChevronRight size={14} className="nav-arrow" />}
+          </a>
+        );
       })}</nav>
-      <button type="button" className="sidebar-bottom" onClick={() => { setView("Account settings"); setMessage(""); if (live) void run(refreshWorkspace); }}><span className="profile"><Headphones size={17} /></span><div>{profile.firstName || savedEmail || "Personal workspace"}<small>{live ? (profile.isAdmin ? "Super Admin" : profile.emailVerified ? "Verified account" : savedEmail ? "Verification pending" : "Add & verify email") : "Preview workspace"}</small></div></button>
+      <button type="button" className="sidebar-bottom" onClick={() => { navigateView("Account settings"); if (live) void run(refreshWorkspace); }}><span className="profile"><Headphones size={17} /></span><div>{profile.firstName || savedEmail || "Personal workspace"}<small>{live ? (profile.isAdmin ? "Super Admin" : profile.emailVerified ? "Verified account" : savedEmail ? "Verification pending" : "Add & verify email") : "Preview workspace"}</small></div></button>
     </aside>
 
     <div className="main">
