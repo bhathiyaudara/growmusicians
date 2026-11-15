@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { signInWithSoundCloud } from "../../../../auth";
-import { db, ensureUserSchema } from "../../../../lib/db";
+import { db, ensureAdminBootstrap, ensureUserSchema } from "../../../../lib/db";
 import { generateVerificationCode, sendVerificationEmail } from "../../../../lib/email";
 import { hashPassword, verifyPassword } from "../../../../lib/password";
 import { setting } from "../../../../lib/soundcloud";
@@ -38,6 +38,10 @@ export async function POST(request: Request) {
       if (!user?.passwordHash || !verifyPassword(payload.password, user.passwordHash)) {
         return fail("Invalid email or password.", 401);
       }
+      if (user.suspended) {
+        return fail("Your account has been suspended.", 403);
+      }
+      await ensureAdminBootstrap(user.id);
       await signInWithSoundCloud(user.id, user.firstName || user.email || "User");
       return Response.json({ ok: true });
     }
@@ -60,6 +64,7 @@ export async function POST(request: Request) {
       },
     });
     await sendVerificationEmail({ to: email, code, origin: new URL(setting("AUTH_URL")).origin });
+    await ensureAdminBootstrap(user.id);
     await signInWithSoundCloud(user.id, user.firstName || user.email || "User");
     return Response.json({ ok: true });
   } catch {

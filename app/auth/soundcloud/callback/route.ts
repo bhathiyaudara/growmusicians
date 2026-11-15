@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth, signInWithSoundCloud } from "../../../../auth";
-import { db, ensureUserSchema } from "../../../../lib/db";
+import { db, ensureAdminBootstrap, ensureUserSchema } from "../../../../lib/db";
 import { profileSchema, requestToken, setting, soundCloud, tokenFields } from "../../../../lib/soundcloud";
 import { soundCloudOAuthCookie } from "../../../../lib/soundcloud-oauth";
 
@@ -22,11 +22,16 @@ export async function GET(request: NextRequest) {
       await ensureUserSchema();
       const existing = signIn ? await db.connectedSoundCloudAccount.findFirst({ where: { urn: me.urn }, select: { ownerId: true } }) : null;
       const ownerId = signIn ? (existing?.ownerId ?? me.urn) : owner;
+      if (signIn) {
+        const existingUser = await db.user.findUnique({ where: { id: ownerId }, select: { suspended: true } });
+        if (existingUser?.suspended) throw new Error("Account suspended");
+      }
       const fields = { ...tokenFields(token), name: me.username, followers: me.followers_count ?? 0, avatar: me.avatar_url };
       await db.$transaction([
         db.user.upsert({ where: { id: ownerId }, update: {}, create: { id: ownerId } }),
         db.connectedSoundCloudAccount.upsert({ where: { ownerId_urn: { ownerId, urn: me.urn } }, update: fields, create: { ...fields, ownerId, urn: me.urn } }),
       ]);
+      await ensureAdminBootstrap(ownerId);
       if (signIn) {
         const signedIn = new URL(await signInWithSoundCloud(ownerId, me.username), request.url);
         if (signedIn.origin !== redirect.origin || signedIn.pathname !== "/" || signedIn.searchParams.has("error")) throw new Error("Could not create the SoundCloud session");

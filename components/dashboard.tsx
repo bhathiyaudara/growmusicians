@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
-import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, ChevronRight, ClipboardList, Clock3, Cloud, Headphones, ListChecks, Music2, Plus, RefreshCw, Repeat2, Settings2, Users, X } from "lucide-react";
+import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, ChevronRight, ClipboardList, Clock3, Cloud, Headphones, ListChecks, Music2, Plus, RefreshCw, Repeat2, Settings2, Shield, Users, X } from "lucide-react";
 import { DateTime } from "luxon";
 import dynamic from "next/dynamic";
 import { Button } from "./button";
+import SuperAdminPanel from "./super-admin";
 import TrackPicker from "./track-picker";
 import { accounts, applyRepostHistory, defaultEngagement, formatTime, isTimeZone, localTimeFormat, planSchedule, resolveScheduleStart, scheduleStartOptions, ZONE, type Action, type Timing, type Track } from "./scheduler";
 
@@ -21,6 +22,7 @@ const nav = [
   { name: "Action log", icon: ClipboardList },
   { name: "Accounts", icon: Users },
   { name: "Account settings", icon: Settings2 },
+  { name: "Super admin", icon: Shield },
 ] as const;
 type View = typeof nav[number]["name"];
 type UserProfile = {
@@ -29,6 +31,7 @@ type UserProfile = {
   emailVerified: boolean;
   pendingVerificationCode?: string;
   hasPassword: boolean;
+  isAdmin?: boolean;
   firstName: string;
   lastName: string;
   address: string;
@@ -361,8 +364,9 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     });
   }
 
-  const requiresVerification = live && workspaceLoaded && (!savedEmail || !profile.emailVerified);
-  const activeView: View = requiresVerification ? "Account settings" : view;
+  const requiresVerification = live && workspaceLoaded && !profile.isAdmin && (!savedEmail || !profile.emailVerified);
+  const visibleNav = nav.filter(({ name }) => name !== "Super admin" || !live || profile.isAdmin);
+  const activeView: View = requiresVerification ? "Account settings" : view === "Super admin" && live && !profile.isAdmin ? "Create schedule" : view;
   const displayCode = fallbackCode || profile.pendingVerificationCode || "";
   const countryOptions = countries.includes(profile.country) || !profile.country ? countries : [profile.country, ...countries];
 
@@ -370,17 +374,17 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     <aside className="sidebar">
       <div className="brand"><div className="brand-icon"><AudioLines size={22} /></div><span>grow<span>musicians</span><small>STUDIO</small></span></div>
       <div className="nav-label">WORKSPACE</div>
-      <nav aria-label="Workspace">{nav.map(({ name, icon: Icon }) => {
+      <nav aria-label="Workspace">{visibleNav.map(({ name, icon: Icon }) => {
         const locked = requiresVerification && name !== "Account settings";
         return <button type="button" key={name} disabled={locked} title={locked ? "Add and verify your email first" : undefined} className={name === activeView ? "nav-item active" : "nav-item"} aria-current={name === activeView ? "page" : undefined} onClick={() => { if (locked) return; setView(name); setMessage(""); if (live) void run(refreshWorkspace); }}><Icon size={17} /> <span>{name}</span>{name === activeView && <ChevronRight size={14} className="nav-arrow" />}</button>;
       })}</nav>
-      <button type="button" className="sidebar-bottom" onClick={() => { setView("Account settings"); setMessage(""); if (live) void run(refreshWorkspace); }}><span className="profile"><Headphones size={17} /></span><div>{profile.firstName || savedEmail || "Personal workspace"}<small>{live ? (profile.emailVerified ? "Verified account" : savedEmail ? "Verification pending" : "Add & verify email") : "Preview workspace"}</small></div></button>
+      <button type="button" className="sidebar-bottom" onClick={() => { setView("Account settings"); setMessage(""); if (live) void run(refreshWorkspace); }}><span className="profile"><Headphones size={17} /></span><div>{profile.firstName || savedEmail || "Personal workspace"}<small>{live ? (profile.isAdmin ? "Super Admin" : profile.emailVerified ? "Verified account" : savedEmail ? "Verification pending" : "Add & verify email") : "Preview workspace"}</small></div></button>
     </aside>
 
     <div className="main">
       <header className="topbar"><span>Workspace <ChevronRight size={14} /> <strong>{activeView}</strong></span>{live ? <a href="/api/auth/signout" className="mode button">Sign out</a> : <span className="mode"><i /> Preview mode</span>}</header>
       <main className="content">
-        <div className="heading"><div><h1>{activeView === "Create schedule" ? "Create a schedule" : activeView}</h1><p>{activeView === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: `See planned actions in ${timeZone}.`, "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow.", "Account settings": "Edit your personal details and email login credentials." }[activeView]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
+        <div className="heading"><div><h1>{activeView === "Create schedule" ? "Create a schedule" : activeView}</h1><p>{activeView === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: `See planned actions in ${timeZone}.`, "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow.", "Account settings": "Edit your personal details and email login credentials.", "Super admin": "Manage all platform users, SoundCloud accounts, scheduled actions, and API rate limits." }[activeView]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
 
         {live && !workspaceLoaded && <section className="panel standalone"><p>Loading workspace...</p></section>}
 
@@ -487,6 +491,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
             <div className="settings-footer"><Button className="primary" disabled={busy} onClick={savePersonalDetails}>{live && !profile.emailVerified ? "Save & send verification email" : "Save"}</Button></div>
           </section>
         </div>}
+        {(!live || workspaceLoaded) && activeView === "Super admin" && (!live || profile.isAdmin) && <SuperAdminPanel live={live} timeZone={timeZone} onWorkspaceChange={refreshWorkspace} />}
         <div className="footer-note"><AudioLines size={15} /> Growmusicians Studio</div>
       </main>
     </div>

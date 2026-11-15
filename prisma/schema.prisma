@@ -19,6 +19,8 @@ model User {
   emailVerified         Boolean   @default(false)
   verificationCode      String?
   verificationExpiresAt DateTime?
+  isAdmin               Boolean   @default(false)
+  suspended             Boolean   @default(false)
   accounts        ConnectedSoundCloudAccount[]
   templates       AutoTemplate[]
 }

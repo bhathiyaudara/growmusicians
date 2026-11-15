@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { auth } from "../../../auth";
-import { db, ensureUserSchema } from "../../../lib/db";
+import { db, ensureAdminBootstrap, ensureUserSchema } from "../../../lib/db";
 import { generateVerificationCode, sendVerificationEmail } from "../../../lib/email";
 import { hashPassword } from "../../../lib/password";
 import { start as startWorkflow } from "workflow/api";
@@ -23,7 +23,7 @@ const trackUrn = z.string().regex(/^soundcloud:tracks:\d+$/);
 const userInput = z.discriminatedUnion("op", [
   z.object({ op: z.literal("search-tracks"), query: z.string().trim().min(3).max(160) }),
   z.object({ op: z.literal("import"), urls: z.array(z.string().max(500)).min(1).max(15) }),
-  z.object({ op: z.literal("schedule"), tracks: z.array(z.object({ url: z.string().max(500), title: z.string().min(1).max(500), urn: trackUrn, artist: z.string().max(200).optional(), artistUrn: artistUrn.optional() })).min(1).max(15), accounts: z.array(z.string()).min(1).max(25), timing: templateSettings.extend({ start: z.string().max(20), timeZone: z.string().max(100).refine(isTimeZone).optional(), startOffset: z.number().int().min(-840).max(840).optional(), engagement: engagement.optional() }) }),
+  z.object({ op: z.literal("schedule"), tracks: z.array(z.object({ url: z.string().max(500), title: z.string().min(1).max(500), urn: trackUrn, artist: z.string().max(200).optional(), artistUrn: artistUrn.optional() })).min(1).max(15), accounts: z.array(z.string()).min(1).max(200), timing: templateSettings.extend({ start: z.string().max(20), timeZone: z.string().max(100).refine(isTimeZone).optional(), startOffset: z.number().int().min(-840).max(840).optional(), engagement: engagement.optional() }) }),
   z.object({ op: z.literal("cancel"), id: z.string() }),
   z.object({ op: z.literal("refresh"), id: z.string() }),
   z.object({ op: z.literal("sync-accounts") }),
@@ -64,14 +64,17 @@ export async function GET() {
   const ownerId = (await auth())?.ownerId;
   if (!ownerId) return fail("Sign in first.", 401);
   await ensureUserSchema();
-  const [rawAccounts, actions, templates, user] = await Promise.all([
-    db.connectedSoundCloudAccount.findMany({ where: { ownerId, access: { not: null } }, select: { id: true, name: true, followers: true, avatar: true, expiresAt: true, updatedAt: true }, orderBy: { name: "asc" } }),
-    db.scheduledAction.findMany({ where: { account: { ownerId } }, include: { account: { select: { name: true } } }, orderBy: { id: "desc" } }),
+  await ensureAdminBootstrap(ownerId);
+  const user = await db.user.findUnique({
+    where: { id: ownerId },
+    select: { id: true, email: true, emailVerified: true, verificationCode: true, passwordHash: true, firstName: true, lastName: true, address: true, country: true, marketingEmails: true, isAdmin: true, suspended: true },
+  });
+  if (user?.suspended) return fail("Your account has been suspended.", 403);
+  const isAdmin = Boolean(user?.isAdmin);
+  const [rawAccounts, actions, templates] = await Promise.all([
+    db.connectedSoundCloudAccount.findMany({ where: isAdmin ? { access: { not: null } } : { ownerId, access: { not: null } }, select: { id: true, name: true, followers: true, avatar: true, expiresAt: true, updatedAt: true }, orderBy: { name: "asc" } }),
+    db.scheduledAction.findMany({ where: isAdmin ? undefined : { account: { ownerId } }, include: { account: { select: { name: true } } }, orderBy: { id: "desc" } }),
     db.autoTemplate.findMany({ where: { ownerId }, select: { name: true, accountGap: true, trackGap: true, removeAfter: true }, orderBy: { name: "asc" } }),
-    db.user.findUnique({
-      where: { id: ownerId },
-      select: { id: true, email: true, emailVerified: true, verificationCode: true, passwordHash: true, firstName: true, lastName: true, address: true, country: true, marketingEmails: true },
-    }),
   ]);
   const expiring = rawAccounts.filter(({ expiresAt }) => expiresAt.getTime() <= Date.now() + 10 * 60_000);
   if (expiring.length) await Promise.allSettled(expiring.map(({ id }) => accessFor(id, true)));
@@ -82,6 +85,7 @@ export async function GET() {
     emailVerified: Boolean(user?.email && user?.emailVerified),
     pendingVerificationCode: !process.env.RESEND_API_KEY && user?.email && !user?.emailVerified ? (user?.verificationCode ?? undefined) : undefined,
     hasPassword: Boolean(user?.passwordHash),
+    isAdmin,
     firstName: user?.firstName ?? "",
     lastName: user?.lastName ?? "",
     address: user?.address ?? "",
@@ -100,15 +104,18 @@ export async function POST(request: Request) {
   const payload = input.data;
 
   try {
-    if (!["save-profile", "send-verification", "verify-email"].includes(payload.op)) {
-      await ensureUserSchema();
-      const currentUser = await db.user.findUnique({
-        where: { id: ownerId },
-        select: { email: true, emailVerified: true },
-      });
-      if (!currentUser?.email || !currentUser.emailVerified) {
-        return fail("Add and verify your email address before using the platform.", 403);
-      }
+    await ensureUserSchema();
+    await ensureAdminBootstrap(ownerId);
+    const actor = await db.user.findUnique({
+      where: { id: ownerId },
+      select: { email: true, emailVerified: true, isAdmin: true, suspended: true },
+    });
+    if (actor?.suspended) {
+      return fail("Your account has been suspended.", 403);
+    }
+    const isAdmin = Boolean(actor?.isAdmin);
+    if (!["save-profile", "send-verification", "verify-email"].includes(payload.op) && !isAdmin && (!actor?.email || !actor.emailVerified)) {
+      return fail("Add and verify your email address before using the platform.", 403);
     }
     switch (payload.op) {
       case "import":
@@ -116,7 +123,7 @@ export async function POST(request: Request) {
         const parsed = payload.op === "import" ? payload.urls.map(normalizeTrackLink) : [];
         if (parsed.some((url) => url === null)) return fail("Enter valid public SoundCloud track links.");
         const account = await db.connectedSoundCloudAccount.findFirst({
-          where: { ownerId, access: { not: null } }, select: { id: true }, orderBy: { updatedAt: "desc" },
+          where: isAdmin ? { access: { not: null } } : { ownerId, access: { not: null } }, select: { id: true }, orderBy: { updatedAt: "desc" },
         });
         if (!account) return fail("Connect a SoundCloud account before looking up tracks.");
         const token = await accessFor(account.id);
@@ -127,7 +134,7 @@ export async function POST(request: Request) {
       }
       case "schedule": {
         const ids = [...new Set(payload.accounts)];
-        const found = await db.connectedSoundCloudAccount.findMany({ where: { ownerId, id: { in: ids }, access: { not: null } } });
+        const found = await db.connectedSoundCloudAccount.findMany({ where: isAdmin ? { id: { in: ids }, access: { not: null } } : { ownerId, id: { in: ids }, access: { not: null } } });
         const byId = new Map(found.map((account) => [account.id, account]));
         const accounts = ids.flatMap((id) => byId.get(id) ?? []);
         if (accounts.length !== ids.length) return fail("One or more accounts are unavailable.");
@@ -186,13 +193,13 @@ export async function POST(request: Request) {
       }
       case "cancel": {
         await db.$transaction(async (tx) => {
-          const changed = await tx.scheduledAction.updateMany({ where: { id: payload.id, account: { ownerId }, status: "Planned" }, data: { status: "Cancelled" } });
+          const changed = await tx.scheduledAction.updateMany({ where: isAdmin ? { id: payload.id, status: "Planned" } : { id: payload.id, account: { ownerId }, status: "Planned" }, data: { status: "Cancelled" } });
           if (changed.count) await tx.scheduledAction.updateMany({ where: { parentId: payload.id, status: "Planned" }, data: { status: "Cancelled" } });
         });
         return Response.json({ ok: true });
       }
       case "sync-accounts": {
-        const accounts = await db.connectedSoundCloudAccount.findMany({ where: { ownerId, access: { not: null } }, select: { id: true } });
+        const accounts = await db.connectedSoundCloudAccount.findMany({ where: isAdmin ? { access: { not: null } } : { ownerId, access: { not: null } }, select: { id: true } });
         if (!accounts.length) return fail("No connected SoundCloud accounts to sync.", 404);
         const results = await Promise.allSettled(accounts.map(({ id }) => syncAccount(id)));
         const synced = results.filter((result) => result.status === "fulfilled").length;
@@ -204,7 +211,7 @@ export async function POST(request: Request) {
       }
       case "refresh":
       case "disconnect": {
-        const account = await db.connectedSoundCloudAccount.findFirst({ where: { id: payload.id, ownerId, access: { not: null } } });
+        const account = await db.connectedSoundCloudAccount.findFirst({ where: isAdmin ? { id: payload.id, access: { not: null } } : { id: payload.id, ownerId, access: { not: null } } });
         if (!account) return fail("Account is unavailable.", 404);
         if (payload.op === "refresh") {
           await syncAccount(account.id);
