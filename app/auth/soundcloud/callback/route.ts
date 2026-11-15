@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth, signInWithSoundCloud } from "../../../../auth";
-import { db } from "../../../../lib/db";
+import { db, ensureUserSchema } from "../../../../lib/db";
 import { profileSchema, requestToken, setting, soundCloud, tokenFields } from "../../../../lib/soundcloud";
 import { soundCloudOAuthCookie } from "../../../../lib/soundcloud-oauth";
 
@@ -19,7 +19,9 @@ export async function GET(request: NextRequest) {
     if ((signIn || connect) && code && verifier && state && state === request.nextUrl.searchParams.get("state")) {
       const token = await requestToken({ grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: setting("SOUNDCLOUD_REDIRECT_URI") });
       const me = profileSchema.parse(await (await soundCloud(token.access_token, "/me")).json());
-      const ownerId = signIn ? me.urn : owner;
+      await ensureUserSchema();
+      const existing = signIn ? await db.connectedSoundCloudAccount.findFirst({ where: { urn: me.urn }, select: { ownerId: true } }) : null;
+      const ownerId = signIn ? (existing?.ownerId ?? me.urn) : owner;
       const fields = { ...tokenFields(token), name: me.username, followers: me.followers_count ?? 0, avatar: me.avatar_url };
       await db.$transaction([
         db.user.upsert({ where: { id: ownerId }, update: {}, create: { id: ownerId } }),

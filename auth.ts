@@ -26,7 +26,7 @@ const { auth, handlers, signIn } = NextAuth({
       return token;
     },
     session({ session, token }) {
-      if (typeof token.ownerId === "string" && /^soundcloud:users:\d+$/.test(token.ownerId)) session.ownerId = token.ownerId;
+      if (typeof token.ownerId === "string" && /^(?:soundcloud:users:\d+|user:[a-zA-Z0-9_-]+)$/.test(token.ownerId)) session.ownerId = token.ownerId;
       return session;
     },
   },

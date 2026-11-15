@@ -20,8 +20,33 @@ const nav = [
   { name: "Calendar", icon: CalendarDays },
   { name: "Action log", icon: ClipboardList },
   { name: "Accounts", icon: Users },
+  { name: "Account settings", icon: Settings2 },
 ] as const;
 type View = typeof nav[number]["name"];
+type UserProfile = {
+  id?: string;
+  email: string;
+  hasPassword: boolean;
+  firstName: string;
+  lastName: string;
+  address: string;
+  country: string;
+  marketingEmails: boolean;
+  genres: string[];
+};
+const defaultProfile: UserProfile = {
+  email: "",
+  hasPassword: false,
+  firstName: "",
+  lastName: "",
+  address: "",
+  country: "Sri Lanka",
+  marketingEmails: false,
+  genres: [],
+};
+const profileStorageKey = "gm-profile-v1";
+const countries = ["Sri Lanka", "United States", "United Kingdom", "Canada", "Australia", "Germany", "France", "Netherlands", "India", "Japan", "Singapore", "United Arab Emirates", "Brazil", "South Africa"];
+const allGenres = ["Organic house", "Bass", "Electronic", "Hiphop", "Latin house", "Tearout", "House", "Wonk", "Deep tech", "Minimal house", "Hiphop & trap", "Melodic techno", "Edm", "Singer songwriter", "Dubstep", "Tech house", "Techno", "Drum & bass", "Afro house", "Progressive house"];
 const timeZoneKey = "gm-time-zone-v1";
 const availableTimeZones = Intl.supportedValuesOf?.("timeZone") ?? [
   "Africa/Johannesburg", "America/Chicago", "America/Los_Angeles", "America/New_York", "America/Sao_Paulo",
@@ -57,12 +82,22 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [connectedAccounts, setConnectedAccounts] = useState<typeof accounts>([]);
+  const [profile, setProfile] = useState<UserProfile>(defaultProfile);
+  const [confirmEmail, setConfirmEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [genreSearch, setGenreSearch] = useState("");
+  const [genreOffset, setGenreOffset] = useState(0);
   const available = live ? connectedAccounts : accounts;
 
   async function refreshWorkspace() {
-    const result = await workspaceRequest<{ accounts: typeof accounts; actions: Action[] }>();
+    const result = await workspaceRequest<{ accounts: typeof accounts; actions: Action[]; profile?: UserProfile }>();
     setConnectedAccounts(result.accounts.map((account) => ({ ...account, initials: account.name.slice(0, 2).toUpperCase(), color: "violet" })));
     setActions(result.actions);
+    if (result.profile) {
+      setProfile(result.profile);
+      setConfirmEmail(result.profile.email);
+    }
   }
 
   async function run(operation: () => Promise<void>) {
@@ -98,6 +133,9 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
       }).catch(() => setMessage("Could not load the workspace."));
     } else {
       setActions(getSaved("gm-actions-v1", []));
+      const savedProfile = getSaved<UserProfile>(profileStorageKey, defaultProfile);
+      setProfile(savedProfile);
+      setConfirmEmail(savedProfile.email);
     }
     const savedZone = getSaved<string | null>(timeZoneKey, null);
     const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -109,6 +147,10 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   useEffect(() => {
     if (ready && !live) localStorage.setItem("gm-actions-v1", JSON.stringify(actions));
   }, [actions, ready, live]);
+
+  useEffect(() => {
+    if (ready && !live) localStorage.setItem(profileStorageKey, JSON.stringify(profile));
+  }, [profile, ready, live]);
 
   function changeTimeZone(zone: string) {
     if (!isTimeZone(zone)) return;
@@ -217,18 +259,82 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     });
   }
 
+  async function savePersonalDetails() {
+    const email = profile.email.trim().toLowerCase();
+    const confirmed = confirmEmail.trim().toLowerCase();
+    if (email && email !== confirmed) return setMessage("Email addresses do not match.");
+    if (password) {
+      if (password.length < 8) return setMessage("Password must be at least 8 characters.");
+      if (password !== confirmPassword) return setMessage("Passwords do not match.");
+      if (!email) return setMessage("Enter and confirm an email address before setting a password.");
+    }
+    if (!live) {
+      setProfile((current) => ({ ...current, email, hasPassword: current.hasPassword || Boolean(password) }));
+      setPassword("");
+      setConfirmPassword("");
+      setMessage("Account settings saved in this browser.");
+      return;
+    }
+    await run(async () => {
+      await workspaceRequest({
+        op: "save-profile",
+        email,
+        confirmEmail: confirmed,
+        password,
+        confirmPassword,
+        firstName: profile.firstName,
+        lastName: profile.lastName,
+        address: profile.address,
+        country: profile.country,
+        marketingEmails: profile.marketingEmails,
+      });
+      await refreshWorkspace();
+      setPassword("");
+      setConfirmPassword("");
+      setMessage("Account settings and email login saved.");
+    });
+  }
+
+  function toggleGenre(genre: string) {
+    setProfile((current) => {
+      if (current.genres.includes(genre)) {
+        return { ...current, genres: current.genres.filter((item) => item !== genre) };
+      }
+      if (current.genres.length >= 5) return current;
+      return { ...current, genres: [...current.genres, genre] };
+    });
+  }
+
+  async function saveGenres() {
+    if (!live) {
+      setMessage("Genre preferences saved in this browser.");
+      return;
+    }
+    await run(async () => {
+      await workspaceRequest({ op: "save-profile", genres: profile.genres });
+      await refreshWorkspace();
+      setMessage("Genre preferences saved.");
+    });
+  }
+
+  const rotatedGenres = [...allGenres.slice(genreOffset), ...allGenres.slice(0, genreOffset)];
+  const visibleGenres = genreSearch.trim()
+    ? allGenres.filter((genre) => genre.toLowerCase().includes(genreSearch.trim().toLowerCase()))
+    : [...new Set([...profile.genres, ...rotatedGenres])].slice(0, 15);
+  const countryOptions = countries.includes(profile.country) || !profile.country ? countries : [profile.country, ...countries];
+
   return <div className="workspace">
     <aside className="sidebar">
       <div className="brand"><div className="brand-icon"><AudioLines size={22} /></div><span>grow<span>musicians</span><small>STUDIO</small></span></div>
       <div className="nav-label">WORKSPACE</div>
       <nav aria-label="Workspace">{nav.map(({ name, icon: Icon }) => <button type="button" key={name} className={name === view ? "nav-item active" : "nav-item"} aria-current={name === view ? "page" : undefined} onClick={() => { setView(name); setMessage(""); if (live) void run(refreshWorkspace); }}><Icon size={17} /> <span>{name}</span>{name === view && <ChevronRight size={14} className="nav-arrow" />}</button>)}</nav>
-      <div className="sidebar-bottom"><span className="profile"><Headphones size={17} /></span><div>Personal workspace<small>SoundCloud scheduler</small></div></div>
+      <button type="button" className="sidebar-bottom" onClick={() => { setView("Account settings"); setMessage(""); if (live) void run(refreshWorkspace); }}><span className="profile"><Headphones size={17} /></span><div>{profile.firstName || profile.email || "Personal workspace"}<small>{profile.hasPassword ? "Email login active" : "SoundCloud scheduler"}</small></div></button>
     </aside>
 
     <div className="main">
       <header className="topbar"><span>Workspace <ChevronRight size={14} /> <strong>{view}</strong></span>{live ? <a href="/api/auth/signout" className="mode button">Sign out</a> : <span className="mode"><i /> Preview mode</span>}</header>
       <main className="content">
-        <div className="heading"><div><h1>{view === "Create schedule" ? "Create a schedule" : view}</h1><p>{view === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: `See planned actions in ${timeZone}.`, "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow." }[view]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
+        <div className="heading"><div><h1>{view === "Create schedule" ? "Create a schedule" : view}</h1><p>{view === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: `See planned actions in ${timeZone}.`, "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow.", "Account settings": "Edit your personal details, email login credentials, and genre preferences." }[view]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
 
         {view === "Create schedule" && <>
           <ol className="stepper">{steps.map(({ name, detail, icon: Icon }, index) => <li key={name}><button type="button" className={index === step ? "current" : ""} disabled={index > step} aria-current={index === step ? "step" : undefined} onClick={() => { setStep(index); setMessage(""); }}><span className="step-icon">{index < step ? <Check size={18} /> : <Icon size={18} />}</span><span><strong>{name}</strong><small>{detail}</small></span></button></li>)}</ol>
@@ -289,6 +395,50 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
           <ActionTable actions={actions} timeZone={timeZone} onCancel={cancel} busy={busy} />
         </section>}
         {view === "Accounts" && <section className="panel standalone"><div className="section-title"><h2>{live ? "Connected accounts" : "Preview accounts"}</h2><div className="account-controls"><Button className="secondary" disabled={busy || !available.length} onClick={syncAllAccounts}><RefreshCw size={15} /> Sync accounts</Button>{live && <a className="button primary" href="/auth/soundcloud/connect"><Plus size={16} /> Connect SoundCloud</a>}</div></div>{message && <p className="feedback" role="status">{message}</p>}{!available.length && <p>Connect an account to import tracks and schedule reposts.</p>}<div className="account-list">{available.map((account) => <div key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers · Active</small></span>{live ? <div className="account-controls"><Button className="secondary" disabled={busy} onClick={() => manageAccount("refresh", account.id)}><RefreshCw size={14} /> Sync</Button><Button className="secondary" disabled={busy} onClick={() => manageAccount("disconnect", account.id)}>Disconnect</Button></div> : <span className="pill">Sample</span>}</div>)}</div></section>}
+        {view === "Account settings" && <div className="settings-stack">
+          <section className="panel standalone">
+            <div className="settings-header">
+              <div>
+                <h2>Personal details &amp; Email login</h2>
+                <p>Save an email and password so you can sign in even if a SoundCloud account is disconnected or removed.</p>
+              </div>
+              <span className="pill">{profile.hasPassword ? "Email login enabled" : "Set email & password for backup login"}</span>
+            </div>
+            <div className="form-grid">
+              <label>Email address<input type="email" maxLength={200} placeholder="you@example.com" value={profile.email} onChange={(event) => setProfile({ ...profile, email: event.target.value })} /></label>
+              <label>Confirm email address<input type="email" maxLength={200} placeholder="user@me.com" value={confirmEmail} onChange={(event) => setConfirmEmail(event.target.value)} /></label>
+              <label>First name<input type="text" maxLength={100} placeholder="First name" value={profile.firstName} onChange={(event) => setProfile({ ...profile, firstName: event.target.value })} /></label>
+              <label>Last name<input type="text" maxLength={100} placeholder="Last name" value={profile.lastName} onChange={(event) => setProfile({ ...profile, lastName: event.target.value })} /></label>
+              <label>Address<input type="text" maxLength={300} placeholder="Sample Address, Sample City, CA 12345" value={profile.address} onChange={(event) => setProfile({ ...profile, address: event.target.value })} /></label>
+              <label>Country<select value={profile.country} onChange={(event) => setProfile({ ...profile, country: event.target.value })}>{countryOptions.map((country) => <option key={country} value={country}>{country}</option>)}</select></label>
+              <label>{profile.hasPassword ? "Change password (optional)" : "Password"}<input type="password" minLength={8} maxLength={200} placeholder={profile.hasPassword ? "Leave blank to keep current password" : "At least 8 characters"} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" /></label>
+              <label>Confirm password<input type="password" minLength={8} maxLength={200} placeholder="Re-enter password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" /></label>
+            </div>
+            <label className="settings-check"><input type="checkbox" checked={profile.marketingEmails} onChange={(event) => setProfile({ ...profile, marketingEmails: event.target.checked })} /> Receive marketing emails and important account updates</label>
+            {message && <p className="feedback" role="status">{message}</p>}
+            <div className="settings-footer"><Button className="primary" disabled={busy} onClick={savePersonalDetails}>Save</Button></div>
+          </section>
+
+          <section className="panel standalone">
+            <div className="settings-header">
+              <div>
+                <h2>Preferences</h2>
+                <p>Genre preferences (up to 5) — {profile.genres.length} / 5 selected.</p>
+              </div>
+              <Button className="text-button" onClick={() => setGenreOffset((current) => (current + 5) % allGenres.length)}>Refresh suggestions</Button>
+            </div>
+            <div className="genre-box">
+              <div className="genre-chips">
+                {visibleGenres.map((genre) => {
+                  const selected = profile.genres.includes(genre);
+                  return <button type="button" key={genre} className={selected ? "genre-chip selected" : "genre-chip"} disabled={!selected && profile.genres.length >= 5} onClick={() => toggleGenre(genre)}>{genre}</button>;
+                })}
+              </div>
+              <input className="genre-search" type="search" maxLength={60} placeholder="Select from above, or start typing to search" value={genreSearch} onChange={(event) => setGenreSearch(event.target.value)} />
+            </div>
+            <div className="settings-footer"><Button className="primary" disabled={busy} onClick={saveGenres}>Save preferences</Button></div>
+          </section>
+        </div>}
         <div className="footer-note"><AudioLines size={15} /> Growmusicians Studio</div>
       </main>
     </div>

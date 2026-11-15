@@ -8,9 +8,17 @@ datasource db {
 }
 
 model User {
-  id        String   @id
-  accounts  ConnectedSoundCloudAccount[]
-  templates AutoTemplate[]
+  id              String   @id
+  email           String?  @unique
+  passwordHash    String?
+  firstName       String?
+  lastName        String?
+  address         String?
+  country         String?
+  marketingEmails Boolean  @default(false)
+  genres          String[] @default([])
+  accounts        ConnectedSoundCloudAccount[]
+  templates       AutoTemplate[]
 }
 
 model ConnectedSoundCloudAccount {
