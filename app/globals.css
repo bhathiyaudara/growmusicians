@@ -95,8 +95,8 @@ textarea::placeholder, input::placeholder { color: #898596; }
 .avatar.rose { color: #ffcedb; background: #4b2e3d; }
 .account-row input { width: 17px; height: 17px; accent-color: var(--accent); }
 .form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 15px; margin-top: 20px; }
-.form-grid label { display: grid; gap: 6px; font-weight: 600; font-size: 13px; }
-.form-grid input, .form-grid select { width: 100%; color: var(--text); background: #121218; border: 1px solid #373542; border-radius: 7px; padding: 9px; }
+.form-grid label, .time-zone-select { display: grid; gap: 6px; font-weight: 600; font-size: 13px; }
+.form-grid input, .form-grid select, .time-zone-select select { width: 100%; color: var(--text); background: #121218; border: 1px solid #373542; border-radius: 7px; padding: 9px; }
 .feedback { margin-top: 12px; color: #e4ceff; }
 .table-scroll { margin-top: 16px; overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; text-align: left; font-size: 13px; }
@@ -161,3 +161,10 @@ td:nth-child(4) { white-space: nowrap; }
 .track-results .track-label { margin: 0 0 8px; }
 .track-results .track-list { margin-top: 0; }
 .track-identity { overflow-wrap: anywhere; }
+
+.form-grid .offset-choice { grid-column: 1 / -1; }
+
+.calendar-zone { display: flex; justify-content: flex-end; margin-bottom: 16px; }
+.log-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.section-title:has(.log-controls) { flex-wrap: wrap; }
+.time-zone-select { min-width: 0; }

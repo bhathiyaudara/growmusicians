@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, ChevronRight, ClipboardList, Clock3, Cloud, Headphones, ListChecks, Music2, Plus, Repeat2, Settings2, Users, X } from "lucide-react";
 import { DateTime } from "luxon";
 import dynamic from "next/dynamic";
 import { Button } from "./button";
 import TrackPicker from "./track-picker";
-import { accounts, applyRepostHistory, defaultEngagement, formatTime, planSchedule, ZONE, type Action, type Timing, type Track } from "./scheduler";
+import { accounts, applyRepostHistory, defaultEngagement, formatTime, isTimeZone, localTimeFormat, planSchedule, resolveScheduleStart, scheduleStartOptions, ZONE, type Action, type Timing, type Track } from "./scheduler";
 
 const Calendar = dynamic(() => import("./schedule-calendar"), { ssr: false });
 const steps = [
@@ -22,6 +22,11 @@ const nav = [
   { name: "Accounts", icon: Users },
 ] as const;
 type View = typeof nav[number]["name"];
+const timeZoneKey = "gm-time-zone-v1";
+const availableTimeZones = Intl.supportedValuesOf?.("timeZone") ?? [
+  "Africa/Johannesburg", "America/Chicago", "America/Los_Angeles", "America/New_York", "America/Sao_Paulo",
+  "Asia/Colombo", "Asia/Dubai", "Asia/Kolkata", "Asia/Singapore", "Asia/Tokyo", "Australia/Sydney", "Europe/Berlin", "Europe/London",
+];
 const defaults = { start: "", accountGap: 60, trackGap: 60, removeAfter: 0 };
 
 function getSaved<T,>(key: string, fallback: T): T {
@@ -64,6 +69,9 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   }
   const targets = available.filter(({ id, name }) => targetNames.includes(id ?? name));
   const engagement = timing.engagement ?? defaultEngagement;
+  const timeZone = timing.timeZone ?? ZONE;
+  const startOptions = step === 2 ? scheduleStartOptions(timing.start, timeZone) : [];
+  const start = resolveScheduleStart(timing);
   const draftActions = planSchedule(tracks, targets, timing);
   const preview = engagement.removeDuplicates
     ? applyRepostHistory(draftActions, actions.filter(({ kind, status, accountId, trackUrn }) => kind === "Repost" && status === "Completed" && accountId && trackUrn))
@@ -86,13 +94,27 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     } else {
       setActions(getSaved("gm-actions-v1", []));
     }
-    setTiming((current) => ({ ...current, start: DateTime.now().setZone(ZONE).plus({ hours: 1 }).toFormat("yyyy-MM-dd'T'HH:mm") }));
+    const savedZone = getSaved<string | null>(timeZoneKey, null);
+    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const timeZone = isTimeZone(savedZone) ? savedZone : isTimeZone(browserZone) ? browserZone : ZONE;
+    const start = DateTime.now().setZone(timeZone).plus({ hours: 1 });
+    setTiming((current) => ({ ...current, timeZone, start: start.toFormat(localTimeFormat), startOffset: start.offset }));
     setReady(true);
   }, [live]);
 
   useEffect(() => {
     if (ready && !live) localStorage.setItem("gm-actions-v1", JSON.stringify(actions));
   }, [actions, ready, live]);
+
+  function changeTimeZone(zone: string) {
+    if (!isTimeZone(zone)) return;
+    setTiming((current) => {
+      const converted = resolveScheduleStart(current)?.setZone(zone);
+      return { ...current, timeZone: zone, start: converted?.toFormat(localTimeFormat) ?? current.start, startOffset: converted?.offset };
+    });
+    try { localStorage.setItem(timeZoneKey, JSON.stringify(zone)); }
+    catch { /* The selection still applies for this session. */ }
+  }
 
   async function next() {
     if (step === 0 && tracks.length === 0) return setMessage("Add at least one track to continue.");
@@ -103,14 +125,15 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
         return setMessage("Enter a shared comment or fill in a comment for each selected account.");
       }
       if (live && engagement.follow && tracks.some(({ artistUrn }) => !artistUrn)) return setMessage("Re-import tracks with a missing uploader before scheduling follows.");
-      if (!preview.length || DateTime.fromISO(timing.start, { zone: ZONE }) <= DateTime.now()) return setMessage("Choose a future start time and valid spacing.");
+      if (!start) return setMessage("Choose a start time that exists in the selected time zone.");
+      if (!preview.length || start.toMillis() <= Date.now()) return setMessage("Choose a future start time and valid spacing.");
     }
     if (step < 3) {
       setStep(step + 1);
       setMessage("");
       return;
     }
-    if (!preview.length || new Date(preview[0].at) <= new Date()) return setMessage("Choose a future start time in Settings.");
+    if (!preview.length || !start || start.toMillis() <= Date.now()) return setMessage("Choose a future start time in Settings.");
     if (live) {
       await run(async () => {
         const result = await workspaceRequest<{ count: number; skipped: number }>({ op: "schedule", accounts: targets.map(({ id }) => id), tracks, timing: { ...timing, engagement } });
@@ -144,7 +167,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
 
   function exportCsv() {
     const cell = (value: string) => '"' + (/^[=+\-@\t\r]/.test(value) ? "'" : "") + value.replaceAll('"', '""') + '"';
-    const rows = [["Track / artist", "Account", "Action", "Scheduled UTC", "Executed UTC", "Status", "Detail", "Comment"], ...actions.map(({ track, account, kind, at, status, executedAt, error, comment }) => [track, account, kind, at, executedAt ?? "", status, error ?? "", comment ?? ""])];
+    const rows = [["Track / artist", "Account", "Action", "Scheduled UTC", "Executed UTC", "Status", "Detail", "Comment", "Scheduled local", "Executed local", "Time zone"], ...actions.map(({ track, account, kind, at, status, executedAt, error, comment }) => [track, account, kind, at, executedAt ?? "", status, error ?? "", comment ?? "", formatTime(at, timeZone), executedAt ? formatTime(executedAt, timeZone) : "", timeZone])];
     const url = URL.createObjectURL(new Blob([rows.map((row) => row.map(cell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
@@ -185,7 +208,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     <div className="main">
       <header className="topbar"><span>Workspace <ChevronRight size={14} /> <strong>{view}</strong></span>{live ? <a href="/api/auth/signout" className="mode button">Sign out</a> : <span className="mode"><i /> Preview mode</span>}</header>
       <main className="content">
-        <div className="heading"><div><h1>{view === "Create schedule" ? "Create a schedule" : view}</h1><p>{view === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: "See planned actions in your local time.", "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow." }[view]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
+        <div className="heading"><div><h1>{view === "Create schedule" ? "Create a schedule" : view}</h1><p>{view === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: `See planned actions in ${timeZone}.`, "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow." }[view]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
 
         {view === "Create schedule" && <>
           <ol className="stepper">{steps.map(({ name, detail, icon: Icon }, index) => <li key={name}><button type="button" className={index === step ? "current" : ""} disabled={index > step} aria-current={index === step ? "step" : undefined} onClick={() => { setStep(index); setMessage(""); }}><span className="step-icon">{index < step ? <Check size={18} /> : <Icon size={18} />}</span><span><strong>{name}</strong><small>{detail}</small></span></button></li>)}</ol>
@@ -200,9 +223,13 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
                 <div className="account-list">{available.map((account) => <label key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers</small></span><input type="checkbox" checked={targetNames.includes(account.id ?? account.name)} onChange={(event) => setTargetNames((current) => event.target.checked ? [...current, account.id ?? account.name] : current.filter((name) => name !== (account.id ?? account.name)))} /></label>)}</div>
               </>}
               {step === 2 && <>
-                <h2>Schedule settings</h2><p>Times are displayed in Asia/Colombo (UTC+05:30).</p>
+                <h2>Schedule settings</h2><p>Set a start time, time zone, and actions.</p>
                 <div className="form-grid">
-                  <label>Start time<input type="datetime-local" value={timing.start} onChange={(event) => setTiming({ ...timing, start: event.target.value })} /></label>
+                  <label>Start time<input type="datetime-local" value={timing.start} onChange={(event) => setTiming({ ...timing, start: event.target.value, startOffset: undefined })} /></label>
+                  <TimeZoneSelect value={timeZone} onChange={changeTimeZone} />
+                  {startOptions.length > 1 && <div className="offset-choice time-zone-select"><label htmlFor="schedule-start-offset">Clock time occurs twice on this date</label><select id="schedule-start-offset" value={start?.offset ?? startOptions[0].offset} onChange={(event) => setTiming({ ...timing, startOffset: Number(event.target.value) })}>
+                    {startOptions.map((option, index) => <option key={option.offset} value={option.offset}>{index === 0 ? "First occurrence" : "Second occurrence"} · UTC{option.toFormat("ZZ")}</option>)}
+                  </select></div>}
                   <label>Minutes between accounts<input type="number" min={0} max={10080} value={timing.accountGap} onChange={(event) => setTiming({ ...timing, accountGap: event.target.valueAsNumber || 0 })} /></label>
                   <label>Minutes between track batches<input type="number" min={0} max={10080} value={timing.trackGap} onChange={(event) => setTiming({ ...timing, trackGap: event.target.valueAsNumber || 0 })} /></label>
                   <label>Auto-unrepost<select disabled={!engagement.repost} value={timing.removeAfter} onChange={(event) => setTiming({ ...timing, removeAfter: Number(event.target.value) })}><option value={0}>Never</option><option value={12}>After 12 hours</option><option value={24}>After 24 hours</option><option value={48}>After 48 hours</option><option value={168}>After 7 days</option></select></label>
@@ -225,21 +252,21 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
                   <small id="duplicate-help">Skip a repost if this account already reposted the track in a previous schedule, even if it was later removed.</small>
                 </fieldset>
               </>}
-              {step === 3 && <><h2>Review your schedule</h2><p>Review the account, target, action, time, and exact comment before saving.</p><ActionTable actions={preview} /></>}
+              {step === 3 && <><h2>Review your schedule</h2><p>Review the account, target, action, time, and exact comment before saving.</p><ActionTable actions={preview} timeZone={timeZone} /></>}
               {message && <p className="feedback" role="status">{message}</p>}
             </div>
             <footer className="wizard-footer">{step > 0 ? <Button className="secondary" onClick={() => { setStep(step - 1); setMessage(""); }}><ArrowLeft size={16} /> Back</Button> : <span>Step 1 of 4</span>}<Button className="primary" disabled={busy} onClick={next}>{step === 3 ? "Save schedule" : `Continue to ${steps[step + 1].name.toLowerCase()}`} {step === 3 ? <Check size={16} /> : <ArrowRight size={16} />}</Button></footer>
           </section>
           <aside className="panel overview"><div className="overview-title"><span className="overview-icon"><Activity size={17} /></span><div><h2>Schedule overview</h2><small>Updates as you build</small></div></div>
             <dl><div><dt><Music2 size={16} /> Tracks</dt><dd>{tracks.length}</dd></div><div><dt><Users size={16} /> Accounts</dt><dd>{targets.length}</dd></div><div><dt><Repeat2 size={16} /> Planned actions</dt><dd>{preview.filter(({ status }) => status === "Planned").length}</dd></div></dl>
-            <div className="timezone"><Clock3 size={16} /><div><strong>Schedule timezone</strong><small>Asia/Colombo · UTC+05:30</small></div></div>
+            <div className="timezone"><Clock3 size={16} /><div><strong>Schedule time zone</strong><small>{timeZone.replaceAll("_", " ")}{start ? ` · UTC${start.toFormat("ZZ")}` : ""}</small></div></div>
           </aside></div>
         </>}
 
-        {view === "Calendar" && <section className="panel standalone"><Calendar actions={actions} /></section>}
-        {view === "Action log" && <section className="panel standalone"><div className="section-title"><h2>Schedule proof</h2><Button className="secondary" disabled={!actions.length} onClick={exportCsv}><ArrowDownToLine size={16} /> Export CSV</Button></div>
+        {view === "Calendar" && <section className="panel standalone"><div className="calendar-zone"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /></div><Calendar actions={actions} timeZone={timeZone} /></section>}
+        {view === "Action log" && <section className="panel standalone"><div className="section-title"><h2>Schedule proof</h2><div className="log-controls"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /><Button className="secondary" disabled={!actions.length} onClick={exportCsv}><ArrowDownToLine size={16} /> Export CSV</Button></div></div>
           {message && <p className="feedback" role="status">{message}</p>}
-          <ActionTable actions={actions} onCancel={cancel} />
+          <ActionTable actions={actions} timeZone={timeZone} onCancel={cancel} />
         </section>}
         {view === "Accounts" && <section className="panel standalone"><div className="section-title"><h2>{live ? "Connected accounts" : "Preview accounts"}</h2>{live && <a className="button primary" href="/auth/soundcloud/connect"><Plus size={16} /> Connect SoundCloud</a>}</div>{message && <p className="feedback" role="status">{message}</p>}{!available.length && <p>Connect an account to import tracks and schedule reposts.</p>}<div className="account-list">{available.map((account) => <div key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers</small></span>{live ? <div className="account-controls"><Button className="secondary" disabled={busy} onClick={() => manageAccount("refresh", account.id)}>Refresh</Button><Button className="secondary" disabled={busy} onClick={() => manageAccount("disconnect", account.id)}>Disconnect</Button></div> : <span className="pill">Sample</span>}</div>)}</div></section>}
         <div className="footer-note"><AudioLines size={15} /> Growmusicians Studio</div>
@@ -248,8 +275,18 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   </div>;
 }
 
-function ActionTable({ actions, onCancel }: { actions: Action[]; onCancel?: (action: Action) => void }) {
+function TimeZoneSelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const id = useId();
+  const zones = [...new Set([value, ZONE, ...availableTimeZones])].filter((zone) => zone !== "UTC").sort();
+  return <div className="time-zone-select"><label htmlFor={id}>Time zone</label>
+    <select id={id} value={value} onChange={(event) => onChange(event.target.value)}>
+      {["UTC", ...zones].map((zone) => <option key={zone} value={zone}>{zone.replaceAll("_", " ")}</option>)}
+    </select>
+  </div>;
+}
+
+function ActionTable({ actions, timeZone, onCancel }: { actions: Action[]; timeZone: string; onCancel?: (action: Action) => void }) {
   if (!actions.length) return <div className="empty compact"><CalendarDays size={22} /><strong>No actions on this schedule yet</strong></div>;
   return <div className="table-scroll"><table><thead><tr><th>Track / artist</th><th>Account</th><th>Action</th><th>Scheduled time</th><th>Status</th>{onCancel && <th><span className="sr-only">Controls</span></th>}</tr></thead>
-    <tbody>{[...actions].sort((a, b) => a.at.localeCompare(b.at)).map((action) => <tr key={action.id}><td>{action.track}</td><td>{action.account}</td><td>{action.kind}{action.comment && <small className="outcome action-comment">{action.comment}</small>}</td><td>{formatTime(action.at)}</td><td><span className="pill">{action.status}</span>{action.error && <small className="outcome">{action.error}</small>}{action.executedAt && <small className="outcome">{formatTime(action.executedAt)}</small>}</td>{onCancel && <td>{action.status === "Planned" && <Button className="text-button" onClick={() => onCancel(action)}>Cancel</Button>}</td>}</tr>)}</tbody></table></div>;
+    <tbody>{[...actions].sort((a, b) => a.at.localeCompare(b.at)).map((action) => <tr key={action.id}><td>{action.track}</td><td>{action.account}</td><td>{action.kind}{action.comment && <small className="outcome action-comment">{action.comment}</small>}</td><td>{formatTime(action.at, timeZone)}</td><td><span className="pill">{action.status}</span>{action.error && <small className="outcome">{action.error}</small>}{action.executedAt && <small className="outcome">{formatTime(action.executedAt, timeZone)}</small>}</td>{onCancel && <td>{action.status === "Planned" && <Button className="text-button" onClick={() => onCancel(action)}>Cancel</Button>}</td>}</tr>)}</tbody></table></div>;
 }

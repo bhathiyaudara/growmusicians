@@ -2,7 +2,7 @@ import { z } from "zod";
 import { auth } from "../../../auth";
 import { db } from "../../../lib/db";
 import { accessFor, profileSchema, resolveTrack, searchTracks, setting, soundCloud, SoundCloudError } from "../../../lib/soundcloud";
-import { applyRepostHistory, normalizeTrackLink, parseTrack, planSchedule } from "../../../components/scheduler";
+import { applyRepostHistory, isTimeZone, normalizeTrackLink, parseTrack, planSchedule, resolveScheduleStart } from "../../../components/scheduler";
 
 const templateSettings = z.object({ accountGap: z.number().int().min(0).max(10080), trackGap: z.number().int().min(0).max(10080), removeAfter: z.literal([0, 12, 24, 48, 168]) });
 const engagement = z.object({
@@ -15,7 +15,7 @@ const trackUrn = z.string().regex(/^soundcloud:tracks:\d+$/);
 const userInput = z.discriminatedUnion("op", [
   z.object({ op: z.literal("search-tracks"), query: z.string().trim().min(3).max(160) }),
   z.object({ op: z.literal("import"), urls: z.array(z.string().max(500)).min(1).max(15) }),
-  z.object({ op: z.literal("schedule"), tracks: z.array(z.object({ url: z.string().max(500), title: z.string().min(1).max(500), urn: trackUrn, artist: z.string().max(200).optional(), artistUrn: artistUrn.optional() })).min(1).max(15), accounts: z.array(z.string()).min(1).max(25), timing: templateSettings.extend({ start: z.string().max(20), engagement: engagement.optional() }) }),
+  z.object({ op: z.literal("schedule"), tracks: z.array(z.object({ url: z.string().max(500), title: z.string().min(1).max(500), urn: trackUrn, artist: z.string().max(200).optional(), artistUrn: artistUrn.optional() })).min(1).max(15), accounts: z.array(z.string()).min(1).max(25), timing: templateSettings.extend({ start: z.string().max(20), timeZone: z.string().max(100).refine(isTimeZone).optional(), startOffset: z.number().int().min(-840).max(840).optional(), engagement: engagement.optional() }) }),
   z.object({ op: z.literal("cancel"), id: z.string() }),
   z.object({ op: z.literal("refresh"), id: z.string() }),
   z.object({ op: z.literal("disconnect"), id: z.string() }),
@@ -70,9 +70,11 @@ export async function POST(request: Request) {
         const options = payload.timing.engagement;
         if (options?.comment && accounts.some(({ id }) => !options.accountComments[id] && !options.sharedComment)) return fail("Enter a comment for each selected account or supply a shared comment.");
         if (options?.follow && tracks.some((track) => !track.artistUrn)) return fail("Re-import tracks whose uploader could not be identified before scheduling follows.");
+        const start = resolveScheduleStart(payload.timing);
+        if (!start) return fail("Choose a valid start time in the selected time zone.");
+        if (start.toMillis() <= Date.now()) return fail("Choose a future start time.");
         const plan = planSchedule(tracks, accounts.map(({ id, name, followers }) => ({ id, name, followers, initials: "", color: "" })), payload.timing);
         if (!plan.length) return fail("Select at least one action and a valid start time.");
-        if (new Date(plan[0].at) <= new Date()) return fail("Choose a future start time.");
         const removeDuplicates = Boolean(options?.removeDuplicates);
         const result = await db.$transaction(async (tx) => {
           const history = removeDuplicates && options?.repost ? await tx.scheduledAction.findMany({

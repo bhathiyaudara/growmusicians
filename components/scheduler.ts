@@ -1,10 +1,12 @@
-import { DateTime } from "luxon";
+import { DateTime, IANAZone } from "luxon";
 
 export const ZONE = "Asia/Colombo";
 export type Track = { url: string; title: string; urn?: string; artwork?: string | null; artist?: string; artistUrn?: string; duration?: number };
 export type Account = { id?: string; name: string; initials: string; followers: number; color: string; avatar?: string | null; updatedAt?: string };
 export type Timing = {
   start: string;
+  timeZone?: string;
+  startOffset?: number;
   accountGap: number;
   trackGap: number;
   removeAfter: number;
@@ -63,9 +65,28 @@ export function normalizeTrackLink(input: string): string | null {
   }
 }
 
+export const localTimeFormat = "yyyy-MM-dd'T'HH:mm";
+
+export function isTimeZone(value: unknown): value is string {
+  return typeof value === "string" && IANAZone.isValidZone(value);
+}
+
+export function scheduleStartOptions(start: string, timeZone: string) {
+  if (!isTimeZone(timeZone) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(start)) return [];
+  const local = DateTime.fromISO(start, { zone: timeZone });
+  // Luxon normalizes a skipped clock time forward, so check the round trip.
+  if (!local.isValid || local.toFormat(localTimeFormat) !== start) return [];
+  return local.getPossibleOffsets().sort((a, b) => a.toMillis() - b.toMillis());
+}
+
+export function resolveScheduleStart(timing: Pick<Timing, "start" | "timeZone" | "startOffset">) {
+  const options = scheduleStartOptions(timing.start, timing.timeZone ?? ZONE);
+  return timing.startOffset === undefined ? options[0] : options.find((option) => option.offset === timing.startOffset);
+}
+
 export function planSchedule(tracks: Track[], targets: Account[], timing: Timing): Action[] {
-  const start = DateTime.fromISO(timing.start, { zone: ZONE });
-  if (!start.isValid || ![timing.accountGap, timing.trackGap, timing.removeAfter].every((value) => Number.isInteger(value) && value >= 0 && value <= 10080)) return [];
+  const start = resolveScheduleStart(timing);
+  if (!start || ![timing.accountGap, timing.trackGap, timing.removeAfter].every((value) => Number.isInteger(value) && value >= 0 && value <= 10080)) return [];
   const options = timing.engagement ?? defaultEngagement;
   const batchGap = timing.accountGap * Math.max(0, targets.length - 1) + timing.trackGap;
   const followed = new Set<string>();
@@ -110,6 +131,6 @@ export function applyRepostHistory(plan: Action[], previous: RepostKey[]): Actio
   });
 }
 
-export function formatTime(at: string) {
-  return DateTime.fromISO(at).setZone(ZONE).toFormat("dd MMM yyyy, HH:mm");
+export function formatTime(at: string, timeZone: string) {
+  return DateTime.fromISO(at).setZone(timeZone).toFormat("dd MMM yyyy, HH:mm 'UTC'ZZ");
 }
