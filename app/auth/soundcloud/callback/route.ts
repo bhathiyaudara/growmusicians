@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth, signInWithSoundCloud } from "../../../../auth";
-import { db, ensureAdminBootstrap, ensureUserSchema } from "../../../../lib/db";
+import { db, deduplicateSoundCloudAccounts, ensureAdminBootstrap, ensureUserSchema } from "../../../../lib/db";
 import { profileSchema, requestToken, setting, soundCloud, tokenFields } from "../../../../lib/soundcloud";
 import { soundCloudOAuthCookie } from "../../../../lib/soundcloud-oauth";
 
@@ -32,6 +32,7 @@ export async function GET(request: NextRequest) {
         db.connectedSoundCloudAccount.upsert({ where: { ownerId_urn: { ownerId, urn: me.urn } }, update: fields, create: { ...fields, ownerId, urn: me.urn } }),
       ]);
       await ensureAdminBootstrap(ownerId);
+      await deduplicateSoundCloudAccounts(connect ? ownerId : undefined);
       if (signIn) {
         const signedIn = new URL(await signInWithSoundCloud(ownerId, me.username), request.url);
         if (signedIn.origin !== redirect.origin || signedIn.pathname !== "/" || signedIn.searchParams.has("error")) throw new Error("Could not create the SoundCloud session");

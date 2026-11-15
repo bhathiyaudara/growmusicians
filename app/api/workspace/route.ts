@@ -71,11 +71,19 @@ export async function GET() {
   });
   if (user?.suspended) return fail("Your account has been suspended.", 403);
   const isAdmin = Boolean(user?.isAdmin);
-  const [rawAccounts, actions, templates] = await Promise.all([
-    db.connectedSoundCloudAccount.findMany({ where: isAdmin ? { access: { not: null } } : { ownerId, access: { not: null } }, select: { id: true, name: true, followers: true, avatar: true, expiresAt: true, updatedAt: true }, orderBy: { name: "asc" } }),
+  const [rawAccountsAll, actions, templates] = await Promise.all([
+    db.connectedSoundCloudAccount.findMany({ where: isAdmin ? { access: { not: null } } : { ownerId, access: { not: null } }, select: { id: true, urn: true, ownerId: true, name: true, followers: true, avatar: true, expiresAt: true, updatedAt: true }, orderBy: [{ updatedAt: "desc" }, { name: "asc" }] }),
     db.scheduledAction.findMany({ where: isAdmin ? undefined : { account: { ownerId } }, include: { account: { select: { name: true } } }, orderBy: { id: "desc" } }),
     db.autoTemplate.findMany({ where: { ownerId }, select: { name: true, accountGap: true, trackGap: true, removeAfter: true }, orderBy: { name: "asc" } }),
   ]);
+  const rawAccountsMap = new Map<string, (typeof rawAccountsAll)[number]>();
+  for (const acc of rawAccountsAll) {
+    const existing = rawAccountsMap.get(acc.urn);
+    if (!existing || (acc.ownerId === ownerId && existing.ownerId !== ownerId)) {
+      rawAccountsMap.set(acc.urn, acc);
+    }
+  }
+  const rawAccounts = [...rawAccountsMap.values()].sort((a, b) => a.name.localeCompare(b.name));
   const expiring = rawAccounts.filter(({ expiresAt }) => expiresAt.getTime() <= Date.now() + 10 * 60_000);
   if (expiring.length) await Promise.allSettled(expiring.map(({ id }) => accessFor(id, true)));
   const accounts = rawAccounts.map(({ id, name, followers, avatar, updatedAt }) => ({ id, name, followers, avatar, updatedAt }));

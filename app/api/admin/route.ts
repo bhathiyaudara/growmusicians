@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { start as startWorkflow } from "workflow/api";
 import { auth } from "../../../auth";
-import { db, ensureAdminBootstrap, ensureUserSchema } from "../../../lib/db";
+import { db, deduplicateSoundCloudAccounts, ensureAdminBootstrap, ensureUserSchema, mergeSoundCloudAccountInto } from "../../../lib/db";
 import { hashPassword } from "../../../lib/password";
 import { executeAction, executeActionBatch, TerminalActionError } from "../../../lib/scheduled-action";
 import { accessFor, profileSchema, setting, soundCloud, SoundCloudError } from "../../../lib/soundcloud";
@@ -78,10 +78,11 @@ export async function GET() {
   const gate = await requireSuperAdmin();
   if ("error" in gate) return gate.error;
 
+  await deduplicateSoundCloudAccounts();
   const now = Date.now();
   const cutoff24h = new Date(now - day);
 
-  const [users, accounts, actions, groups, windows, reposts24h, likes24h] = await Promise.all([
+  const [users, rawAccounts, actions, groups, windows, reposts24h, likes24h] = await Promise.all([
     db.user.findMany({
       select: {
         id: true,
@@ -160,6 +161,15 @@ export async function GET() {
   const pauseWin = windows.find((item) => item.key === "soundcloud-pause");
   const generalActive = Boolean(generalWin && generalWin.resetsAt.getTime() > now);
   const pauseActive = Boolean(pauseWin && pauseWin.resetsAt.getTime() > now);
+
+  const uniqueAccountsMap = new Map<string, (typeof rawAccounts)[number]>();
+  for (const acc of rawAccounts) {
+    const existing = uniqueAccountsMap.get(acc.urn);
+    if (!existing || (!existing.access && acc.access)) {
+      uniqueAccountsMap.set(acc.urn, acc);
+    }
+  }
+  const accounts = [...uniqueAccountsMap.values()];
 
   const activeAccounts = accounts.filter((account) => Boolean(account.access)).length;
 
@@ -387,7 +397,10 @@ export async function POST(request: Request) {
 
       case "transfer-account": {
         const [account, targetUser] = await Promise.all([
-          db.connectedSoundCloudAccount.findUnique({ where: { id: payload.accountId }, select: { id: true, name: true, urn: true, ownerId: true } }),
+          db.connectedSoundCloudAccount.findUnique({
+            where: { id: payload.accountId },
+            select: { id: true, name: true, urn: true, ownerId: true, access: true, refresh: true, expiresAt: true, followers: true, avatar: true },
+          }),
           db.user.findUnique({ where: { id: payload.targetOwnerId }, select: { id: true, email: true } }),
         ]);
         if (!account) return fail("SoundCloud account not found.", 404);
@@ -395,13 +408,31 @@ export async function POST(request: Request) {
         if (account.ownerId === targetUser.id) return fail("Account already belongs to that user.");
         const duplicate = await db.connectedSoundCloudAccount.findUnique({
           where: { ownerId_urn: { ownerId: targetUser.id, urn: account.urn } },
-          select: { id: true },
+          select: { id: true, access: true, expiresAt: true },
         });
-        if (duplicate) return fail("Target user already owns this SoundCloud channel.", 409);
-        await db.connectedSoundCloudAccount.update({
-          where: { id: account.id },
-          data: { ownerId: targetUser.id },
-        });
+        if (duplicate) {
+          await db.$transaction(async (tx) => {
+            if (account.access && (!duplicate.access || account.expiresAt > duplicate.expiresAt)) {
+              await tx.connectedSoundCloudAccount.update({
+                where: { id: duplicate.id },
+                data: {
+                  access: account.access,
+                  refresh: account.refresh,
+                  expiresAt: account.expiresAt,
+                  name: account.name,
+                  followers: account.followers,
+                  avatar: account.avatar,
+                },
+              });
+            }
+            await mergeSoundCloudAccountInto(tx, duplicate.id, account.id);
+          });
+        } else {
+          await db.connectedSoundCloudAccount.update({
+            where: { id: account.id },
+            data: { ownerId: targetUser.id },
+          });
+        }
         return Response.json({ ok: true, message: `Transferred ${account.name} to ${targetUser.email || targetUser.id}.` });
       }
 

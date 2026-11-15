@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 
 const globalDb = globalThis as typeof globalThis & { growmusiciansDb?: PrismaClient; growmusiciansSchemaReady?: Promise<void> };
 export const db = globalDb.growmusiciansDb ?? new PrismaClient();
@@ -6,6 +6,94 @@ if (process.env.NODE_ENV !== "production") globalDb.growmusiciansDb = db;
 
 function superAdminEmail() {
   return process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase() || "bhathiyabub@gmail.com";
+}
+
+export async function mergeSoundCloudAccountInto(
+  tx: Prisma.TransactionClient,
+  winnerId: string,
+  dupId: string,
+) {
+  const [winnerActions, dupActions] = await Promise.all([
+    tx.scheduledAction.findMany({
+      where: { accountId: winnerId },
+      select: { trackUrn: true, kind: true, at: true },
+    }),
+    tx.scheduledAction.findMany({
+      where: { accountId: dupId },
+      select: { id: true, trackUrn: true, kind: true, at: true },
+    }),
+  ]);
+  const winnerKeys = new Set(winnerActions.map((a) => `${a.trackUrn}|${a.kind}|${a.at.toISOString()}`));
+  const collidingIds: string[] = [];
+  for (const action of dupActions) {
+    const key = `${action.trackUrn}|${action.kind}|${action.at.toISOString()}`;
+    if (winnerKeys.has(key)) collidingIds.push(action.id);
+    else winnerKeys.add(key);
+  }
+  if (collidingIds.length) {
+    await tx.scheduledAction.updateMany({
+      where: { parentId: { in: collidingIds } },
+      data: { parentId: null },
+    });
+    await tx.scheduledAction.deleteMany({
+      where: { id: { in: collidingIds } },
+    });
+  }
+  await tx.scheduledAction.updateMany({
+    where: { accountId: dupId },
+    data: { accountId: winnerId },
+  });
+  await tx.connectedSoundCloudAccount.delete({
+    where: { id: dupId },
+  });
+}
+
+async function mergeDuplicateAccounts(preferredOwnerId?: string) {
+  const rows = await db.connectedSoundCloudAccount.findMany({
+    select: {
+      id: true,
+      urn: true,
+      ownerId: true,
+      access: true,
+      updatedAt: true,
+      owner: { select: { email: true, isAdmin: true } },
+    },
+  });
+  const byUrn = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const list = byUrn.get(row.urn);
+    if (list) list.push(row);
+    else byUrn.set(row.urn, [row]);
+  }
+  for (const group of byUrn.values()) {
+    if (group.length < 2) continue;
+    group.sort((a, b) => {
+      const aActive = a.access ? 1 : 0;
+      const bActive = b.access ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      if (preferredOwnerId) {
+        const aPref = a.ownerId === preferredOwnerId ? 1 : 0;
+        const bPref = b.ownerId === preferredOwnerId ? 1 : 0;
+        if (aPref !== bPref) return bPref - aPref;
+      }
+      const aAdmin = a.owner.isAdmin ? 1 : 0;
+      const bAdmin = b.owner.isAdmin ? 1 : 0;
+      if (aAdmin !== bAdmin) return bAdmin - aAdmin;
+      const aEmail = a.owner.email ? 1 : 0;
+      const bEmail = b.owner.email ? 1 : 0;
+      if (aEmail !== bEmail) return bEmail - aEmail;
+      return b.updatedAt.getTime() - a.updatedAt.getTime();
+    });
+    const [winner, ...duplicates] = group;
+    for (const dup of duplicates) {
+      await db.$transaction((tx) => mergeSoundCloudAccountInto(tx, winner.id, dup.id));
+    }
+  }
+}
+
+export async function deduplicateSoundCloudAccounts(preferredOwnerId?: string) {
+  await ensureUserSchema();
+  await mergeDuplicateAccounts(preferredOwnerId);
 }
 
 export async function ensureUserSchema() {
@@ -43,6 +131,7 @@ export async function ensureUserSchema() {
           });
         }
       }
+      await mergeDuplicateAccounts();
     })().catch((error) => {
       globalDb.growmusiciansSchemaReady = undefined;
       throw error;
