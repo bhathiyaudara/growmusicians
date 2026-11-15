@@ -83,7 +83,7 @@ async function claimRequest() {
     ON CONFLICT ("key") DO UPDATE
       SET "used" = CASE WHEN "ApiWindow"."resetsAt" <= NOW() THEN 1 ELSE "ApiWindow"."used" + 1 END,
           "resetsAt" = CASE WHEN "ApiWindow"."resetsAt" <= NOW() THEN NOW() + INTERVAL '1 minute' ELSE "ApiWindow"."resetsAt" END
-      WHERE "ApiWindow"."used" < 100 OR "ApiWindow"."resetsAt" <= NOW()
+      WHERE "ApiWindow"."used" < 85 OR "ApiWindow"."resetsAt" <= NOW()
     RETURNING "used"`;
   if (!rows.length) throw new SoundCloudError(429, new Date(Date.now() + 60_000));
 }
@@ -93,6 +93,11 @@ export async function soundCloud(token: string, path: string, method = "GET", bo
   if (url.origin !== API) throw new Error("Invalid SoundCloud API location");
   await claimRequest();
   const response = await fetch(url, { method, headers: { Authorization: `OAuth ${token}`, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined, redirect: "manual", signal: AbortSignal.timeout(8000), cache: "no-store" });
+  const remaining = response.headers.get("x-ratelimit-remaining");
+  if (remaining && /^\d+$/.test(remaining) && Number(remaining) <= 2) {
+    const resetsAt = retryDate(response.headers);
+    await db.apiWindow.upsert({ where: { key: "soundcloud-pause" }, update: { resetsAt }, create: { key: "soundcloud-pause", used: 0, resetsAt } });
+  }
   if (!response.ok && !(url.pathname === "/resolve" && method === "GET" && response.status === 302)) throw new SoundCloudError(response.status, retryDate(response.headers));
   return response;
 }

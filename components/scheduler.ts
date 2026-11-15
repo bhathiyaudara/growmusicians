@@ -86,7 +86,7 @@ export function resolveScheduleStart(timing: Pick<Timing, "start" | "timeZone" |
 
 export function planSchedule(tracks: Track[], targets: Account[], timing: Timing): Action[] {
   const start = resolveScheduleStart(timing);
-  if (!start || ![timing.accountGap, timing.trackGap, timing.removeAfter].every((value) => Number.isInteger(value) && value >= 0 && value <= 10080)) return [];
+  if (!start || timing.accountGap < 1 || timing.trackGap < 1 || ![timing.accountGap, timing.trackGap, timing.removeAfter].every((value) => Number.isInteger(value) && value >= 0 && value <= 10080)) return [];
   const options = timing.engagement ?? defaultEngagement;
   const batchGap = timing.accountGap * Math.max(0, targets.length - 1) + timing.trackGap;
   const followed = new Set<string>();

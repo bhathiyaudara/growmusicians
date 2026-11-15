@@ -230,8 +230,8 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
                   {startOptions.length > 1 && <div className="offset-choice time-zone-select"><label htmlFor="schedule-start-offset">Clock time occurs twice on this date</label><select id="schedule-start-offset" value={start?.offset ?? startOptions[0].offset} onChange={(event) => setTiming({ ...timing, startOffset: Number(event.target.value) })}>
                     {startOptions.map((option, index) => <option key={option.offset} value={option.offset}>{index === 0 ? "First occurrence" : "Second occurrence"} · UTC{option.toFormat("ZZ")}</option>)}
                   </select></div>}
-                  <label>Minutes between accounts<input type="number" min={0} max={10080} value={timing.accountGap} onChange={(event) => setTiming({ ...timing, accountGap: event.target.valueAsNumber || 0 })} /></label>
-                  <label>Minutes between track batches<input type="number" min={0} max={10080} value={timing.trackGap} onChange={(event) => setTiming({ ...timing, trackGap: event.target.valueAsNumber || 0 })} /></label>
+                  <label>Minutes between accounts<input type="number" min={1} max={10080} value={timing.accountGap} onChange={(event) => setTiming({ ...timing, accountGap: Math.max(1, event.target.valueAsNumber || 1) })} /></label>
+                  <label>Minutes between track batches<input type="number" min={1} max={10080} value={timing.trackGap} onChange={(event) => setTiming({ ...timing, trackGap: Math.max(1, event.target.valueAsNumber || 1) })} /></label>
                   <label>Auto-unrepost<select disabled={!engagement.repost} value={timing.removeAfter} onChange={(event) => setTiming({ ...timing, removeAfter: Number(event.target.value) })}><option value={0}>Never</option><option value={12}>After 12 hours</option><option value={24}>After 24 hours</option><option value={48}>After 48 hours</option><option value={168}>After 7 days</option></select></label>
                 </div>
                 <fieldset className="action-options">

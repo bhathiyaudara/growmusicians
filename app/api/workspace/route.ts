@@ -10,7 +10,7 @@ export const maxDuration = 60;
 
 class ScheduleStartError extends Error {}
 
-const templateSettings = z.object({ accountGap: z.number().int().min(0).max(10080), trackGap: z.number().int().min(0).max(10080), removeAfter: z.literal([0, 12, 24, 48, 168]) });
+const templateSettings = z.object({ accountGap: z.number().int().min(1).max(10080), trackGap: z.number().int().min(1).max(10080), removeAfter: z.literal([0, 12, 24, 48, 168]) });
 const engagement = z.object({
   repost: z.boolean(), like: z.boolean(), follow: z.boolean(), comment: z.boolean(),
   removeDuplicates: z.boolean(), sharedComment: z.string().trim().max(1000),
