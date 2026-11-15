@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import type { ScheduledAction } from "@prisma/client";
 import { db } from "./db";
 import { accessFor, soundCloud, SoundCloudError } from "./soundcloud";
@@ -81,6 +82,20 @@ async function prepareAction(id: string): Promise<PreparedAction | undefined> {
   return { action, token };
 }
 
+/**
+ * Pick a distinct track offset in ms (0:06-1:35) so SoundCloud does not default
+ * every comment to 0:00 and nest subsequent accounts under the first comment.
+ */
+function commentTimestampMs(actionId: string): number {
+  let hash = 0;
+  for (let i = 0; i < actionId.length; i += 1) {
+    hash = (hash * 31 + actionId.charCodeAt(i)) >>> 0;
+  }
+  const slotMs = (hash % 75) * 1_000;
+  const jitterMs = randomInt(0, 15_001);
+  return 6_000 + slotMs + jitterMs;
+}
+
 async function writeAction({ action, token }: PreparedAction) {
   const { id } = action;
   try {
@@ -89,7 +104,16 @@ async function writeAction({ action, token }: PreparedAction) {
       Repost: { path: `/reposts/tracks/${track}`, method: "POST" },
       Unrepost: { path: `/reposts/tracks/${track}`, method: "DELETE" },
       Like: { path: `/likes/tracks/${track}`, method: "POST" },
-      Comment: { path: `/tracks/${track}/comments`, method: "POST", body: { comment: { body: action.comment } } },
+      Comment: {
+        path: `/tracks/${track}/comments`,
+        method: "POST",
+        body: {
+          comment: {
+            body: action.comment,
+            timestamp: commentTimestampMs(action.id),
+          },
+        },
+      },
       Follow: { path: `/me/followings/${encodeURIComponent(action.targetUrn ?? "")}`, method: "PUT" },
     }[action.kind];
     const response = await soundCloud(token, request.path, request.method, request.body).catch(async (error) => {
