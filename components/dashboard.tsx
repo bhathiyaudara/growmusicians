@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
-import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, ChevronRight, ClipboardList, Clock3, Cloud, Headphones, ListChecks, Music2, Plus, RefreshCw, Repeat2, Settings2, Shield, Users, X } from "lucide-react";
+import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, BarChart3, CalendarDays, Check, ChevronRight, ClipboardList, Clock3, Cloud, Headphones, ListChecks, Music2, Plus, RefreshCw, Repeat2, Settings2, Shield, Users, X } from "lucide-react";
 import { DateTime } from "luxon";
 import dynamic from "next/dynamic";
 import { Button } from "./button";
+import CampaignResults from "./campaign-results";
 import SuperAdminPanel from "./super-admin";
 import TrackPicker from "./track-picker";
 import { accounts, applyRepostHistory, defaultEngagement, formatTime, getEffectiveTrackSettings, getTrackKey, isTimeZone, localTimeFormat, planSchedule, resolveScheduleStart, scheduleStartOptions, ZONE, type Account, type Action, type Engagement, type Timing, type Track, type TrackScheduleSettings } from "./scheduler";
@@ -19,6 +20,7 @@ const steps = [
 export const nav = [
   { name: "Create schedule", path: "/schedule", icon: Plus },
   { name: "Calendar", path: "/calendar", icon: CalendarDays },
+  { name: "Campaign results", path: "/campaigns", icon: BarChart3 },
   { name: "Action log", path: "/action-log", icon: ClipboardList },
   { name: "Accounts", path: "/accounts", icon: Users },
   { name: "Account settings", path: "/settings", icon: Settings2 },
@@ -30,6 +32,9 @@ export function viewFromSlug(slug?: string): View | null {
   switch (slug) {
     case "schedule": return "Create schedule";
     case "calendar": return "Calendar";
+    case "campaigns":
+    case "campaign-results":
+      return "Campaign results";
     case "action-log": return "Action log";
     case "accounts": return "Accounts";
     case "settings": return "Account settings";
@@ -583,7 +588,7 @@ export default function Dashboard({ live = false, initialView = "Create schedule
     <div className="main">
       <header className="topbar"><span>Workspace <ChevronRight size={14} /> <strong>{activeView}</strong></span>{live ? <a href="/api/auth/signout" className="mode button">Sign out</a> : <span className="mode"><i /> Preview mode</span>}</header>
       <main className="content">
-        <div className="heading"><div><h1>{activeView === "Create schedule" ? "Create a schedule" : activeView}</h1><p>{activeView === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: `See planned actions in ${timeZone}.`, "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow.", "Account settings": "Edit your personal details and email login credentials.", "Super admin": "Manage all platform users, SoundCloud accounts, scheduled actions, and API rate limits." }[activeView]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
+        <div className="heading"><div><h1>{activeView === "Create schedule" ? "Create a schedule" : activeView}</h1><p>{activeView === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: `See planned actions in ${timeZone}.`, "Campaign results": "Track campaign completion, connected accounts, and action-by-action results.", "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow.", "Account settings": "Edit your personal details and email login credentials.", "Super admin": "Manage all platform users, SoundCloud accounts, scheduled actions, and API rate limits." }[activeView]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
 
         {live && !workspaceLoaded && <section className="panel standalone"><p>Loading workspace...</p></section>}
 
@@ -825,6 +830,19 @@ export default function Dashboard({ live = false, initialView = "Create schedule
         </>}
 
         {(!live || workspaceLoaded) && activeView === "Calendar" && <section className="panel standalone"><div className="calendar-zone"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /></div><Calendar actions={actions} timeZone={timeZone} /></section>}
+        {(!live || workspaceLoaded) && activeView === "Campaign results" && <>
+          {message && <p className="feedback" role="status">{message}</p>}
+          <CampaignResults
+            actions={actions}
+            accounts={available}
+            timeZone={timeZone}
+            onChangeTimeZone={changeTimeZone}
+            availableTimeZones={availableTimeZones}
+            onCancel={cancel}
+            onRefresh={live ? () => { void run(refreshWorkspace); } : undefined}
+            busy={busy}
+          />
+        </>}
         {(!live || workspaceLoaded) && activeView === "Action log" && <section className="panel standalone"><div className="section-title"><h2>Schedule proof</h2><div className="log-controls"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /><Button className="secondary" disabled={!actions.length} onClick={exportCsv}><ArrowDownToLine size={16} /> Export CSV</Button></div></div>
           {message && <p className="feedback" role="status">{message}</p>}
           <ActionTable actions={actions} timeZone={timeZone} onCancel={cancel} busy={busy} />

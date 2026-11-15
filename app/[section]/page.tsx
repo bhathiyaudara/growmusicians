@@ -6,6 +6,8 @@ import LoginForm from "../../components/login-form";
 const sectionToView: Record<string, View> = {
   schedule: "Create schedule",
   calendar: "Calendar",
+  campaigns: "Campaign results",
+  "campaign-results": "Campaign results",
   "action-log": "Action log",
   accounts: "Accounts",
   settings: "Account settings",
