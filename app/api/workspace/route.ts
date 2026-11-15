@@ -1,8 +1,11 @@
 import { z } from "zod";
 import { auth } from "../../../auth";
 import { db } from "../../../lib/db";
+import { executeAction, postponeAction, TerminalActionError } from "../../../lib/scheduled-action";
 import { accessFor, profileSchema, resolveTrack, searchTracks, setting, soundCloud, SoundCloudError } from "../../../lib/soundcloud";
 import { applyRepostHistory, isTimeZone, normalizeTrackLink, parseTrack, planSchedule, resolveScheduleStart } from "../../../components/scheduler";
+
+export const maxDuration = 60;
 
 const templateSettings = z.object({ accountGap: z.number().int().min(0).max(10080), trackGap: z.number().int().min(0).max(10080), removeAfter: z.literal([0, 12, 24, 48, 168]) });
 const engagement = z.object({
@@ -16,6 +19,7 @@ const userInput = z.discriminatedUnion("op", [
   z.object({ op: z.literal("search-tracks"), query: z.string().trim().min(3).max(160) }),
   z.object({ op: z.literal("import"), urls: z.array(z.string().max(500)).min(1).max(15) }),
   z.object({ op: z.literal("schedule"), tracks: z.array(z.object({ url: z.string().max(500), title: z.string().min(1).max(500), urn: trackUrn, artist: z.string().max(200).optional(), artistUrn: artistUrn.optional() })).min(1).max(15), accounts: z.array(z.string()).min(1).max(25), timing: templateSettings.extend({ start: z.string().max(20), timeZone: z.string().max(100).refine(isTimeZone).optional(), startOffset: z.number().int().min(-840).max(840).optional(), engagement: engagement.optional() }) }),
+  z.object({ op: z.literal("run-action"), id: z.string().min(1).max(100) }),
   z.object({ op: z.literal("cancel"), id: z.string() }),
   z.object({ op: z.literal("refresh"), id: z.string() }),
   z.object({ op: z.literal("disconnect"), id: z.string() }),
@@ -32,7 +36,7 @@ export async function GET() {
     db.scheduledAction.findMany({ where: { account: { ownerId } }, include: { account: { select: { name: true } } }, orderBy: { at: "asc" } }),
     db.autoTemplate.findMany({ where: { ownerId }, select: { name: true, accountGap: true, trackGap: true, removeAfter: true }, orderBy: { name: "asc" } }),
   ]);
-  return Response.json({ accounts, actions: actions.map((action) => ({ id: action.id, track: action.track, account: action.account.name, url: action.url, kind: action.kind, at: action.at, status: action.status, error: action.error, executedAt: action.executedAt, accountId: action.accountId, trackUrn: action.trackUrn, comment: action.comment })), templates });
+  return Response.json({ accounts, actions: actions.map((action) => ({ id: action.id, track: action.track, account: action.account.name, url: action.url, kind: action.kind, at: action.at, status: action.status, error: action.error, executedAt: action.executedAt, dueAt: action.dueAt, accountId: action.accountId, trackUrn: action.trackUrn, comment: action.comment })), templates });
 }
 
 export async function POST(request: Request) {
@@ -98,6 +102,27 @@ export async function POST(request: Request) {
           const skipped = created.filter(({ status }) => status === "Skipped").length;
           return { count: created.length - skipped + children.count, skipped };
         });
+        return Response.json(result);
+      }
+      case "run-action": {
+        const where = { id: payload.id, account: { ownerId } };
+        const action = await db.scheduledAction.findFirst({ where, select: { status: true, dueAt: true } });
+        if (!action) return fail("Action not found.", 404);
+        if (action.status !== "Planned" || action.dueAt.getTime() > Date.now()) return fail("Only due, planned actions can run now.", 409);
+        try {
+          await executeAction(payload.id, ownerId);
+        } catch (error) {
+          if (error instanceof SoundCloudError && error.status === 429) {
+            const retryAt = new Date(Math.max(Date.now() + 60_000, error.retryAt?.getTime() ?? 0));
+            await postponeAction(payload.id, retryAt, "SoundCloud is rate limiting requests. Try again after the retry time.");
+          } else {
+            const detail = error instanceof SoundCloudError || error instanceof TerminalActionError
+              ? error.message
+              : "The action could not be verified. Check SoundCloud before retrying.";
+            await db.scheduledAction.updateMany({ where: { ...where, status: "Planned" }, data: { status: "Failed", error: detail } });
+          }
+        }
+        const result = await db.scheduledAction.findFirstOrThrow({ where, select: { status: true, error: true, dueAt: true } });
         return Response.json(result);
       }
       case "cancel": {

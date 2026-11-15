@@ -176,6 +176,18 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  async function runActionNow(action: Action) {
+    const comment = action.comment ? `\n\nComment: ${action.comment}` : "";
+    if (!window.confirm(`Run ${action.kind} for "${action.track}" now using ${action.account}?${comment}`)) return;
+    await run(async () => {
+      const result = await workspaceRequest<{ status: Action["status"]; error: string | null; dueAt: string }>({ op: "run-action", id: action.id });
+      await refreshWorkspace();
+      const wait = result.status === "Planned" && new Date(result.dueAt).getTime() > Date.now()
+        ? ` Try again after ${formatTime(result.dueAt, timeZone)}.` : "";
+      setMessage(result.error ? result.error + wait : result.status === "Completed" ? "SoundCloud confirmed the action." : `Action status: ${result.status}.`);
+    });
+  }
+
   async function cancel(action: Action) {
     if (live) {
       await run(async () => {
@@ -266,7 +278,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
         {view === "Calendar" && <section className="panel standalone"><div className="calendar-zone"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /></div><Calendar actions={actions} timeZone={timeZone} /></section>}
         {view === "Action log" && <section className="panel standalone"><div className="section-title"><h2>Schedule proof</h2><div className="log-controls"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /><Button className="secondary" disabled={!actions.length} onClick={exportCsv}><ArrowDownToLine size={16} /> Export CSV</Button></div></div>
           {message && <p className="feedback" role="status">{message}</p>}
-          <ActionTable actions={actions} timeZone={timeZone} onCancel={cancel} />
+          <ActionTable actions={actions} timeZone={timeZone} onCancel={cancel} onRun={live ? runActionNow : undefined} busy={busy} />
         </section>}
         {view === "Accounts" && <section className="panel standalone"><div className="section-title"><h2>{live ? "Connected accounts" : "Preview accounts"}</h2>{live && <a className="button primary" href="/auth/soundcloud/connect"><Plus size={16} /> Connect SoundCloud</a>}</div>{message && <p className="feedback" role="status">{message}</p>}{!available.length && <p>Connect an account to import tracks and schedule reposts.</p>}<div className="account-list">{available.map((account) => <div key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers</small></span>{live ? <div className="account-controls"><Button className="secondary" disabled={busy} onClick={() => manageAccount("refresh", account.id)}>Refresh</Button><Button className="secondary" disabled={busy} onClick={() => manageAccount("disconnect", account.id)}>Disconnect</Button></div> : <span className="pill">Sample</span>}</div>)}</div></section>}
         <div className="footer-note"><AudioLines size={15} /> Growmusicians Studio</div>
@@ -285,8 +297,11 @@ function TimeZoneSelect({ value, onChange }: { value: string; onChange: (value: 
   </div>;
 }
 
-function ActionTable({ actions, timeZone, onCancel }: { actions: Action[]; timeZone: string; onCancel?: (action: Action) => void }) {
+function ActionTable({ actions, timeZone, onCancel, onRun, busy }: { actions: Action[]; timeZone: string; onCancel?: (action: Action) => void; onRun?: (action: Action) => void; busy?: boolean }) {
   if (!actions.length) return <div className="empty compact"><CalendarDays size={22} /><strong>No actions on this schedule yet</strong></div>;
   return <div className="table-scroll"><table><thead><tr><th>Track / artist</th><th>Account</th><th>Action</th><th>Scheduled time</th><th>Status</th>{onCancel && <th><span className="sr-only">Controls</span></th>}</tr></thead>
-    <tbody>{[...actions].sort((a, b) => a.at.localeCompare(b.at)).map((action) => <tr key={action.id}><td>{action.track}</td><td>{action.account}</td><td>{action.kind}{action.comment && <small className="outcome action-comment">{action.comment}</small>}</td><td>{formatTime(action.at, timeZone)}</td><td><span className="pill">{action.status}</span>{action.error && <small className="outcome">{action.error}</small>}{action.executedAt && <small className="outcome">{formatTime(action.executedAt, timeZone)}</small>}</td>{onCancel && <td>{action.status === "Planned" && <Button className="text-button" onClick={() => onCancel(action)}>Cancel</Button>}</td>}</tr>)}</tbody></table></div>;
+    <tbody>{[...actions].sort((a, b) => a.at.localeCompare(b.at)).map((action) => <tr key={action.id}><td>{action.track}</td><td>{action.account}</td><td>{action.kind}{action.comment && <small className="outcome action-comment">{action.comment}</small>}</td><td>{formatTime(action.at, timeZone)}</td><td><span className="pill">{action.status}</span>{action.error && <small className="outcome">{action.error}</small>}{action.executedAt && <small className="outcome">{formatTime(action.executedAt, timeZone)}</small>}</td>{onCancel && <td>{action.status === "Planned" && <div className="action-controls">
+      {onRun && new Date(action.dueAt ?? action.at).getTime() <= Date.now() && <Button className="secondary" disabled={busy} onClick={() => onRun(action)}>Run now</Button>}
+      <Button className="text-button" disabled={busy} onClick={() => onCancel(action)}>Cancel</Button>
+    </div>}</td>}</tr>)}</tbody></table></div>;
 }

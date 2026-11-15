@@ -168,3 +168,5 @@ td:nth-child(4) { white-space: nowrap; }
 .log-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .section-title:has(.log-controls) { flex-wrap: wrap; }
 .time-zone-select { min-width: 0; }
+
+.action-controls { display: flex; align-items: center; gap: 6px; }

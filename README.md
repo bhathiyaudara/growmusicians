@@ -1,6 +1,6 @@
 # Growmusicians Studio
 
-A private SoundCloud scheduler for reposts, auto-unreposts, likes, comments, and follows. The Media step looks up public track links and searches SoundCloud as you type. The scheduler lets you select accounts, set spacing, and preview each action. Choose a time zone in Settings, Calendar, or Action Log. The browser remembers your choice, and scheduled actions are stored in UTC. Use the calendar for month and week views. Use the action log for printable proof and CSV export.
+A private SoundCloud scheduler for reposts, auto-unreposts, likes, comments, and follows. The Media step looks up public track links and searches SoundCloud as you type. The scheduler lets you select accounts, set spacing, and preview each action. Choose a time zone in Settings, Calendar, or Action Log. The browser remembers your choice, and scheduled actions are stored in UTC. Use the calendar for month and week views. Use the action log for printable proof and CSV export. In live mode, choose **Run now** on any due, planned action to test a single SoundCloud API write through Vercel. Automatic execution uses the worker.
 
 ## Run locally
 
