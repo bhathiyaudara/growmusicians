@@ -5,3 +5,6 @@ node_modules/
 .vercel/
 *.tsbuildinfo
 next-env.d.ts
+.workflow-data/
+app/.well-known/workflow/
+/.swc

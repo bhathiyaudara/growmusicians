@@ -13,9 +13,9 @@ export async function postponeAction(id: string, dueAt: Date, error: string, sta
 
 export class TerminalActionError extends Error {}
 
-export async function executeAction(id: string, manualOwnerId?: string) {
-  const action = await db.scheduledAction.findFirst({
-    where: { id, ...(manualOwnerId ? { account: { ownerId: manualOwnerId } } : {}) }, include: { account: true, parent: true },
+export async function executeAction(id: string) {
+  const action = await db.scheduledAction.findUnique({
+    where: { id }, include: { account: true, parent: true },
   });
   if (!action || action.status !== "Planned" || action.dueAt.getTime() > Date.now()) return;
   if (!action.account.access) throw new TerminalActionError("SoundCloud account disconnected.");
@@ -32,7 +32,7 @@ export async function executeAction(id: string, manualOwnerId?: string) {
   }
 
   const now = Date.now();
-  if (!manualOwnerId && action.kind !== "Unrepost" && now - action.at.getTime() > day) {
+  if (action.kind !== "Unrepost" && now - action.at.getTime() > day) {
     await finish("Skipped", "The planned action is more than 24 hours overdue.");
     return;
   }
@@ -68,7 +68,7 @@ export async function executeAction(id: string, manualOwnerId?: string) {
   if (action.kind === "Follow" && !action.targetUrn) throw new TerminalActionError("Missing artist account.");
 
   const claim = await db.$transaction(async (tx) => {
-    // Serialize capacity reservations across the web route and the worker.
+    // Serialize capacity reservations across background runners.
     await tx.$queryRaw`SELECT 1::int AS locked FROM pg_advisory_xact_lock(719407231)`;
     const now = Date.now();
     const pause = await tx.apiWindow.findUnique({ where: { key: "soundcloud-pause" } });
