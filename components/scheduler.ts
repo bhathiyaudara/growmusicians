@@ -8,6 +8,10 @@ export type Engagement = {
   like: boolean;
   follow: boolean;
   comment: boolean;
+  repostLimit?: number | null;
+  likeLimit?: number | null;
+  commentLimit?: number | null;
+  followLimit?: number | null;
   removeDuplicates: boolean;
   sharedComment: string;
   accountComments: Record<string, string>;
@@ -32,6 +36,7 @@ export type Timing = {
 };
 export const defaultEngagement: Engagement = {
   repost: true, like: false, follow: false, comment: false,
+  repostLimit: null, likeLimit: null, commentLimit: null, followLimit: null,
   removeDuplicates: true, sharedComment: "", accountComments: {},
 };
 export type Action = { id: string; track: string; url: string; account: string; at: string; kind: "Repost" | "Unrepost" | "Like" | "Comment" | "Follow"; accountId?: string; trackUrn?: string; targetUrn?: string; comment?: string | null; removeDuplicates?: boolean; removeAfter?: number; status: "Planned" | "Cancelled" | "Running" | "Completed" | "Skipped" | "Failed"; error?: string | null; executedAt?: string | null; dueAt?: string };
@@ -127,6 +132,46 @@ export function getEffectiveTrackSettings(
   };
 }
 
+function pickEvenly(pool: string[], count: number, seed: number): string[] {
+  if (count <= 0 || !pool.length) return [];
+  if (count >= pool.length) return [...pool];
+  const chosen = new Set<string>();
+  const result: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    let idx = Math.floor(((i * pool.length) / count + seed) % pool.length);
+    while (chosen.has(pool[idx])) {
+      idx = (idx + 1) % pool.length;
+    }
+    chosen.add(pool[idx]);
+    result.push(pool[idx]);
+  }
+  return result;
+}
+
+function pickAccountsForAction(
+  trackTargets: Account[],
+  limit: number | null | undefined,
+  seed: number,
+  prioritizedKeys?: Set<string>,
+): Set<string> {
+  const keys = trackTargets.map((account) => account.id ?? account.name);
+  if (limit === null || limit === undefined || limit >= keys.length) {
+    return new Set(keys);
+  }
+  if (limit <= 0 || !keys.length) return new Set();
+
+  if (!prioritizedKeys?.size) {
+    return new Set(pickEvenly(keys, limit, seed));
+  }
+
+  const priorityPool = keys.filter((key) => prioritizedKeys.has(key));
+  const fallbackPool = keys.filter((key) => !prioritizedKeys.has(key));
+  const fromPriority = pickEvenly(priorityPool, Math.min(limit, priorityPool.length), seed);
+  const remaining = limit - fromPriority.length;
+  const fromFallback = remaining > 0 ? pickEvenly(fallbackPool, remaining, seed) : [];
+  return new Set([...fromPriority, ...fromFallback]);
+}
+
 export function planSchedule(
   tracks: Track[],
   targets: Account[],
@@ -179,14 +224,54 @@ export function planSchedule(
     if (!trackStart) return [];
 
     const trackTargets = eff.accounts.flatMap((key) => allByKey.get(key) ?? []);
-    nextBatchStart = trackStart.plus({
-      minutes: eff.accountGap * Math.max(0, trackTargets.length - 1) + timing.trackGap,
-    });
-
     const options = eff.engagement;
     const trackKey = getTrackKey(track);
-    for (let accountIndex = 0; accountIndex < trackTargets.length; accountIndex += 1) {
-      const account = trackTargets[accountIndex];
+    const commentPool = options.sharedComment.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const prioritizedComments = new Set(
+      trackTargets
+        .map((account) => account.id ?? account.name)
+        .filter((accountId) => Boolean(options.accountComments[accountId]?.trim())),
+    );
+
+    const canFollow = options.follow && (track.artistUrn || !track.urn);
+    let followTargetUrl = "";
+    let followUploader = "";
+    let followTargetKey = "";
+    if (canFollow) {
+      const parsedTrackUrl = new URL(track.url);
+      followUploader = parsedTrackUrl.pathname.split("/")[1];
+      followTargetUrl = new URL(`/${followUploader}`, parsedTrackUrl).href;
+      followTargetKey = track.artistUrn ?? followTargetUrl;
+    }
+    const unfollowedTargets = canFollow
+      ? new Set(
+          trackTargets
+            .map((account) => account.id ?? account.name)
+            .filter((accountId) => !followed.has(JSON.stringify([accountId, followTargetKey]))),
+        )
+      : undefined;
+
+    const repostAccounts = options.repost ? pickAccountsForAction(trackTargets, options.repostLimit, trackIndex) : new Set<string>();
+    const likeAccounts = options.like ? pickAccountsForAction(trackTargets, options.likeLimit, trackIndex + 1) : new Set<string>();
+    const commentAccounts = options.comment
+      ? pickAccountsForAction(trackTargets, options.commentLimit, trackIndex + 2, prioritizedComments)
+      : new Set<string>();
+    const followAccounts = canFollow
+      ? pickAccountsForAction(trackTargets, options.followLimit, trackIndex + 3, unfollowedTargets)
+      : new Set<string>();
+
+    const activeTrackTargets = trackTargets.filter((account) => {
+      const key = account.id ?? account.name;
+      return repostAccounts.has(key) || likeAccounts.has(key) || commentAccounts.has(key) || followAccounts.has(key);
+    });
+
+    nextBatchStart = trackStart.plus({
+      minutes: eff.accountGap * Math.max(0, activeTrackTargets.length - 1) + timing.trackGap,
+    });
+
+    let commentCounter = 0;
+    for (let accountIndex = 0; accountIndex < activeTrackTargets.length; accountIndex += 1) {
+      const account = activeTrackTargets[accountIndex];
       const at = trackStart.plus({ minutes: accountIndex * eff.accountGap });
       const pair = `${trackIndex}-${accountIndex}`;
       const accountId = account.id ?? account.name;
@@ -200,7 +285,7 @@ export function planSchedule(
         status: "Planned",
       } as const;
 
-      if (options.repost) {
+      if (repostAccounts.has(accountId)) {
         planned.push({
           ...common,
           id: `${pair}-repost`,
@@ -218,22 +303,26 @@ export function planSchedule(
           });
         }
       }
-      if (options.like) planned.push({ ...common, id: `${pair}-like`, kind: "Like" });
-      const comment = options.accountComments[accountId]?.trim() || options.sharedComment.trim();
-      if (options.comment && comment) {
-        planned.push({ ...common, id: `${pair}-comment`, kind: "Comment", comment });
+      if (likeAccounts.has(accountId)) {
+        planned.push({ ...common, id: `${pair}-like`, kind: "Like" });
       }
-      if (options.follow && (track.artistUrn || !track.urn)) {
-        const trackUrl = new URL(track.url);
-        const uploader = trackUrl.pathname.split("/")[1];
-        const url = new URL(`/${uploader}`, trackUrl).href;
-        const followKey = JSON.stringify([accountId, track.artistUrn ?? url]);
+      if (commentAccounts.has(accountId)) {
+        const customComment = options.accountComments[accountId]?.trim();
+        const poolComment = commentPool.length ? commentPool[(trackIndex + commentCounter) % commentPool.length] : "";
+        const comment = customComment || poolComment;
+        if (!customComment && poolComment) commentCounter += 1;
+        if (comment) {
+          planned.push({ ...common, id: `${pair}-comment`, kind: "Comment", comment });
+        }
+      }
+      if (canFollow && followAccounts.has(accountId)) {
+        const followKey = JSON.stringify([accountId, followTargetKey]);
         if (!followed.has(followKey)) {
           followed.add(followKey);
           planned.push({
             ...common,
-            track: track.artist ?? uploader,
-            url,
+            track: track.artist ?? followUploader,
+            url: followTargetUrl,
             targetUrn: track.artistUrn,
             id: `${pair}-follow`,
             kind: "Follow",

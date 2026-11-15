@@ -308,9 +308,13 @@ export default function Dashboard({ live = false, initialView = "Create schedule
         if (settingsMode === "track") setActiveTrackIndex(index);
         return `Select at least one action for "${track.title}".`;
       }
-      if (eff.engagement.comment && trackAccounts.some(({ id, name }) => !eff.engagement.sharedComment.trim() && !eff.engagement.accountComments[id ?? name]?.trim())) {
-        if (settingsMode === "track") setActiveTrackIndex(index);
-        return `Enter a shared comment or fill in a comment for each selected account on "${track.title}".`;
+      if (eff.engagement.comment && !eff.engagement.sharedComment.trim()) {
+        const requiredCount = Math.min(trackAccounts.length, eff.engagement.commentLimit ?? trackAccounts.length);
+        const customCount = trackAccounts.filter(({ id, name }) => Boolean(eff.engagement.accountComments[id ?? name]?.trim())).length;
+        if (customCount < requiredCount) {
+          if (settingsMode === "track") setActiveTrackIndex(index);
+          return `Enter a shared comment (or comment pool) or fill in comments for "${track.title}".`;
+        }
       }
       if (live && eff.engagement.follow && !track.artistUrn) {
         if (settingsMode === "track") setActiveTrackIndex(index);
@@ -585,6 +589,13 @@ export default function Dashboard({ live = false, initialView = "Create schedule
               </>}
               {step === 1 && <>
                 <h2>Select accounts</h2><p>{live ? "Choose the connected channels to include in this plan." : "Choose the sample channels to include in this plan."}</p>
+                <div className="account-select-bar">
+                  <span>{targets.length} of {available.length} selected</span>
+                  <div className="account-controls">
+                    <Button className="secondary" disabled={!available.length || targets.length === available.length} onClick={() => setTargetNames(available.map(({ id, name }) => id ?? name))}>Select all</Button>
+                    <Button className="secondary" disabled={!targets.length} onClick={() => setTargetNames([])}>Clear</Button>
+                  </div>
+                </div>
                 <div className="account-list">{available.map((account) => <label key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers</small></span><input type="checkbox" checked={targetNames.includes(account.id ?? account.name)} onChange={(event) => setTargetNames((current) => event.target.checked ? [...current, account.id ?? account.name] : current.filter((name) => name !== (account.id ?? account.name)))} /></label>)}</div>
               </>}
               {step === 2 && (() => {
@@ -753,6 +764,13 @@ export default function Dashboard({ live = false, initialView = "Create schedule
 
                       <fieldset className="action-options">
                         <legend>Accounts for this track ({activeTargets.length} selected)</legend>
+                        <div className="account-select-bar track-account-bar">
+                          <span>{activeTargets.length} of {available.length} accounts enabled</span>
+                          <div className="account-controls">
+                            <Button className="secondary" disabled={!available.length || activeTargets.length === available.length} onClick={() => updateTrackSettings(activeTrack, () => ({ accounts: available.map(({ id, name }) => id ?? name) }))}>Select all</Button>
+                            <Button className="secondary" disabled={!activeTargets.length} onClick={() => updateTrackSettings(activeTrack, () => ({ accounts: [] }))}>Clear</Button>
+                          </div>
+                        </div>
                         <div className="option-items">
                           {available.map((account) => {
                             const accountKey = account.id ?? account.name;
@@ -860,11 +878,12 @@ function formatTrackSettingsSummary(
   allAccounts: Account[],
   timeZone: string,
 ) {
+  const formatAction = (label: string, limit?: number | null) => (limit ? `${label} (${limit})` : label);
   const names: string[] = [];
-  if (eff.engagement.repost) names.push("Repost");
-  if (eff.engagement.like) names.push("Like");
-  if (eff.engagement.comment) names.push("Comment");
-  if (eff.engagement.follow) names.push("Follow");
+  if (eff.engagement.repost) names.push(formatAction("Repost", eff.engagement.repostLimit));
+  if (eff.engagement.like) names.push(formatAction("Like", eff.engagement.likeLimit));
+  if (eff.engagement.comment) names.push(formatAction("Comment", eff.engagement.commentLimit));
+  if (eff.engagement.follow) names.push(formatAction("Follow", eff.engagement.followLimit));
   const actionLabel = names.length ? names.join(", ") : "No actions";
   const count = eff.accounts.filter((key) => allAccounts.some(({ id, name }) => (id ?? name) === key)).length;
   const startDt = eff.start ? resolveScheduleStart({ start: eff.start, timeZone, startOffset: eff.startOffset }) : undefined;
@@ -873,6 +892,13 @@ function formatTrackSettingsSummary(
   if (eff.engagement.repost && eff.removeAfter > 0) parts.push(`Unrepost ${eff.removeAfter}h`);
   return parts.join(" · ");
 }
+
+const actionConfigs = [
+  { key: "repost", limitKey: "repostLimit", label: "Repost", unit: "reposts" },
+  { key: "like", limitKey: "likeLimit", label: "Like tracks", unit: "likes" },
+  { key: "comment", limitKey: "commentLimit", label: "Comment", unit: "comments" },
+  { key: "follow", limitKey: "followLimit", label: "Follow track uploaders", unit: "follows" },
+] as const;
 
 function EngagementFields({
   engagement,
@@ -886,17 +912,73 @@ function EngagementFields({
   scopeLabel?: string;
 }) {
   const helpId = useId();
+  const maxAccounts = Math.max(1, targets.length);
+  const commentLines = engagement.sharedComment.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   return (
     <fieldset className="action-options">
-      <legend>{scopeLabel ? `Actions for ${scopeLabel}` : "Actions"}</legend>
+      <legend>{scopeLabel ? `Actions for ${scopeLabel}` : "Actions & quantities"}</legend>
       <div className="option-items">
-        <label><input type="checkbox" checked={engagement.repost} onChange={(event) => onChange({ repost: event.target.checked })} /> Repost</label>
-        <label><input type="checkbox" checked={engagement.like} onChange={(event) => onChange({ like: event.target.checked })} /> Like tracks</label>
-        <label><input type="checkbox" checked={engagement.comment} onChange={(event) => onChange({ comment: event.target.checked })} /> Comment</label>
-        <label><input type="checkbox" checked={engagement.follow} onChange={(event) => onChange({ follow: event.target.checked })} /> Follow track uploaders</label>
+        {actionConfigs.map(({ key, limitKey, label, unit }) => {
+          const enabled = engagement[key];
+          const limit = engagement[limitKey] ?? null;
+          return (
+            <div key={key} className={enabled ? "action-limit-card active" : "action-limit-card"}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={enabled}
+                  onChange={(event) => onChange({ [key]: event.target.checked })}
+                />
+                {label}
+              </label>
+              {enabled && (
+                <div className="action-limit-input">
+                  <span>How many {unit}</span>
+                  <div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={maxAccounts}
+                      placeholder={`All (${targets.length})`}
+                      aria-label={`How many ${unit}`}
+                      value={limit ?? ""}
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        if (raw === "") {
+                          onChange({ [limitKey]: null });
+                          return;
+                        }
+                        const parsed = Math.trunc(event.target.valueAsNumber || 1);
+                        onChange({ [limitKey]: Math.max(1, Math.min(maxAccounts, parsed)) });
+                      }}
+                    />
+                    {limit !== null && (
+                      <button type="button" className="text-button" onClick={() => onChange({ [limitKey]: null })}>
+                        All
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
       {engagement.comment && <div className="comment-options">
-        <label>{scopeLabel ? "Shared comment for this track" : "Shared comment"}<textarea rows={2} maxLength={1000} value={engagement.sharedComment} onChange={(event) => onChange({ sharedComment: event.target.value })} /></label>
+        <label>{scopeLabel ? "Shared comment / comment pool for this track (one per line)" : "Shared comment / comment pool (one per line)"}
+          <textarea
+            rows={3}
+            maxLength={5000}
+            placeholder={"Fire track!\nClean mix and heavy bass!\nBig tune!"}
+            value={engagement.sharedComment}
+            onChange={(event) => onChange({ sharedComment: event.target.value })}
+          />
+        </label>
+        <small className="comment-pool-hint">
+          {commentLines.length
+            ? `${commentLines.length} ${commentLines.length === 1 ? "comment" : "comments"} in pool — rotated across commenting accounts.`
+            : "Add 1 shared comment, or multiple lines (one per line) to post different comments automatically."}
+        </small>
         <details><summary>Override the comment per account</summary>
           {targets.length ? targets.map(({ id, name }) => (
             <label key={id ?? name}>Comment for {name}<textarea maxLength={1000} rows={2} value={engagement.accountComments[id ?? name] ?? ""} onChange={(event) => onChange({ accountComments: { ...engagement.accountComments, [id ?? name]: event.target.value } })} /></label>

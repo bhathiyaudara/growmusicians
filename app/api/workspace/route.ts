@@ -13,9 +13,11 @@ export const maxDuration = 60;
 class ScheduleStartError extends Error {}
 
 const templateSettings = z.object({ accountGap: z.number().int().min(1).max(10080), trackGap: z.number().int().min(1).max(10080), removeAfter: z.literal([0, 12, 24, 48, 168]) });
+const actionLimit = z.number().int().min(1).max(200).nullable().optional();
 const engagement = z.object({
   repost: z.boolean(), like: z.boolean(), follow: z.boolean(), comment: z.boolean(),
-  removeDuplicates: z.boolean(), sharedComment: z.string().trim().max(1000),
+  repostLimit: actionLimit, likeLimit: actionLimit, commentLimit: actionLimit, followLimit: actionLimit,
+  removeDuplicates: z.boolean(), sharedComment: z.string().trim().max(5000),
   accountComments: z.record(z.string(), z.string().trim().max(1000)),
 });
 const trackScheduleSettings = z.object({
@@ -172,8 +174,12 @@ export async function POST(request: Request) {
           if (![eff.engagement.repost, eff.engagement.like, eff.engagement.comment, eff.engagement.follow].some(Boolean)) {
             return fail(`Select at least one action for "${track.title}".`);
           }
-          if (eff.engagement.comment && eff.accounts.some((id) => !eff.engagement.accountComments[id] && !eff.engagement.sharedComment)) {
-            return fail(`Enter a comment for each selected account or supply a shared comment for "${track.title}".`);
+          if (eff.engagement.comment && !eff.engagement.sharedComment.trim()) {
+            const requiredCount = Math.min(eff.accounts.length, eff.engagement.commentLimit ?? eff.accounts.length);
+            const customCount = eff.accounts.filter((id) => Boolean(eff.engagement.accountComments[id]?.trim())).length;
+            if (customCount < requiredCount) {
+              return fail(`Enter a shared comment (or comment pool) or provide per-account comments for "${track.title}".`);
+            }
           }
           if (eff.engagement.follow && !track.artistUrn) {
             return fail(`Re-import "${track.title}" whose uploader could not be identified before scheduling follows.`);
