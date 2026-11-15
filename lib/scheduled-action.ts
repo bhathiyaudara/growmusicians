@@ -116,15 +116,11 @@ async function writeAction({ action, token }: PreparedAction) {
       },
       Follow: { path: `/me/followings/${encodeURIComponent(action.targetUrn ?? "")}`, method: "PUT" },
     }[action.kind];
-    const response = await soundCloud(token, request.path, request.method, request.body).catch(async (error) => {
+    await soundCloud(token, request.path, request.method, request.body).catch(async (error) => {
       if (!(error instanceof SoundCloudError && error.status === 401)) throw error;
       const freshToken = await accessFor(action.accountId, true);
       return soundCloud(freshToken, request.path, request.method, request.body);
     });
-    if (action.kind === "Repost" && response.status !== 201) {
-      await finish(id, "Skipped", "SoundCloud did not confirm creation of a new repost.", "Running");
-      return;
-    }
   } catch (error) {
     if (action.kind === "Unrepost" && error instanceof SoundCloudError && error.status === 404) {
       await finish(id, "Skipped", "The repost is already absent.", "Running");
@@ -165,8 +161,10 @@ async function reserveBatch(accountId: string, ids: string[]) {
     if (pause && pause.resetsAt.getTime() > now) {
       return { ids: [], waitIds: readyIds, dueAt: pause.resetsAt, error: "Waiting for SoundCloud’s rate limit to reset." };
     }
-    const hourly = await tx.scheduledAction.count({ where: { accountId, triedAt: { gte: new Date(now - hour) } } });
-    const daily = await tx.scheduledAction.count({ where: { accountId, triedAt: { gte: new Date(now - day) } } });
+    const accountRow = await tx.connectedSoundCloudAccount.findUnique({ where: { id: accountId }, select: { urn: true } });
+    const urnFilter = accountRow ? { account: { urn: accountRow.urn } } : { accountId };
+    const hourly = await tx.scheduledAction.count({ where: { ...urnFilter, triedAt: { gte: new Date(now - hour) } } });
+    const daily = await tx.scheduledAction.count({ where: { ...urnFilter, triedAt: { gte: new Date(now - day) } } });
     const repostCount = candidates.filter(({ kind }) => kind === "Repost" || kind === "Unrepost").length;
     const likeCount = candidates.filter(({ kind }) => kind === "Like").length;
     const repostsUsed = repostCount ? await tx.scheduledAction.count({ where: { kind: { in: ["Repost", "Unrepost"] }, triedAt: { gte: new Date(now - day) } } }) : 0;
@@ -175,7 +173,7 @@ async function reserveBatch(accountId: string, ids: string[]) {
       return { ids: [], waitIds: readyIds, dueAt: new Date(now + (hourly + readyIds.length > 40 ? 15 * 60_000 : hour)), error: "Waiting for the action capacity to reset." };
     }
     const running = await tx.scheduledAction.findFirst({
-      where: { accountId, status: "Running", startedAt: { gte: new Date(now - 5 * 60_000) } },
+      where: { ...urnFilter, status: "Running", startedAt: { gte: new Date(now - 5 * 60_000) } },
       select: { id: true },
     });
     if (running) return { ids: [], waitIds: readyIds, dueAt: new Date(now + 15_000), error: "Waiting for the other action on this account to finish." };

@@ -64,6 +64,13 @@ type AdminAccount = {
   expiresAt: string;
   updatedAt: string;
   actionCount: number;
+  owners?: Array<{
+    accountId: string;
+    ownerId: string;
+    ownerEmail: string;
+    ownerName: string;
+    connected: boolean;
+  }>;
 };
 
 type AdminAction = {
@@ -275,7 +282,8 @@ export default function SuperAdminPanel({
   const filteredAccounts = accounts.filter((a) => {
     const q = accountSearch.trim().toLowerCase();
     if (!q) return true;
-    return [a.name, a.urn, a.ownerEmail, a.ownerId, a.ownerName].some((v) => v.toLowerCase().includes(q));
+    const ownerFields = (a.owners ?? []).flatMap((o) => [o.ownerEmail, o.ownerName, o.ownerId]);
+    return [a.name, a.urn, a.ownerEmail, a.ownerId, a.ownerName, ...ownerFields].some((v) => v.toLowerCase().includes(q));
   });
 
   const filteredActions = actions.filter((a) => {
@@ -653,6 +661,14 @@ export default function SuperAdminPanel({
                       </td>
                       <td>
                         <div>{a.ownerEmail || a.ownerName || a.ownerId}</div>
+                        {a.owners && a.owners.length > 1 && (
+                          <div style={{ marginTop: "4px", marginBottom: "4px" }}>
+                            <span className="pill admin-pill-accent">Connected by {a.owners.length} users</span>
+                            <small className="outcome">
+                              {a.owners.map((o) => `${o.ownerEmail || o.ownerName || o.ownerId}${o.connected ? "" : " (disconnected)"}`).join(", ")}
+                            </small>
+                          </div>
+                        )}
                         <div className="admin-transfer-row">
                           <select
                             aria-label={`Transfer ${a.name} owner`}

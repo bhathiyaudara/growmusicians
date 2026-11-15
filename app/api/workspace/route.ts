@@ -64,8 +64,8 @@ async function syncAccount(id: string) {
     return soundCloud(await accessFor(id, true), "/me");
   });
   const profile = profileSchema.parse(await response.json());
-  await db.connectedSoundCloudAccount.update({
-    where: { id },
+  await db.connectedSoundCloudAccount.updateMany({
+    where: { urn: profile.urn },
     data: { name: profile.username, followers: profile.followers_count ?? 0, avatar: profile.avatar_url },
   });
 }
@@ -273,11 +273,16 @@ export async function POST(request: Request) {
         if (payload.op === "refresh") {
           await syncAccount(account.id);
         } else {
-          const token = await accessFor(account.id).catch(() => null);
-          if (token) {
-            await soundCloud(token, "/disconnect", "POST").catch((error) => {
-              if (!(error instanceof SoundCloudError && error.status === 401)) throw error;
-            });
+          const otherActive = await db.connectedSoundCloudAccount.count({
+            where: { urn: account.urn, id: { not: account.id }, access: { not: null } },
+          });
+          if (otherActive === 0) {
+            const token = await accessFor(account.id).catch(() => null);
+            if (token) {
+              await soundCloud(token, "/disconnect", "POST").catch((error) => {
+                if (!(error instanceof SoundCloudError && error.status === 401)) throw error;
+              });
+            }
           }
           await db.$transaction([
             db.connectedSoundCloudAccount.update({ where: { id: account.id }, data: { access: null, refresh: null } }),

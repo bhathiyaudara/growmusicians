@@ -69,13 +69,39 @@ export async function accessFor(id: string, force = false) {
   if (!force && account.access && account.expiresAt.getTime() > Date.now() + 300_000) return decrypt(account.access);
 
   return db.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM "ConnectedSoundCloudAccount" WHERE id = ${id} FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "ConnectedSoundCloudAccount" WHERE urn = ${account.urn} FOR UPDATE`;
     const fresh = await tx.connectedSoundCloudAccount.findUniqueOrThrow({ where: { id } });
     if (!fresh.refresh || !fresh.access) throw new Error("Account disconnected");
-    if (!force && fresh.expiresAt.getTime() > Date.now() + 300_000) return decrypt(fresh.access);
-    const tokens = await requestToken({ grant_type: "refresh_token", refresh_token: decrypt(fresh.refresh) });
-    await tx.connectedSoundCloudAccount.update({ where: { id }, data: tokenFields(tokens, fresh.refresh) });
-    return tokens.access_token;
+    const siblings = await tx.connectedSoundCloudAccount.findMany({
+      where: { urn: fresh.urn, access: { not: null }, refresh: { not: null } },
+      orderBy: [{ expiresAt: "desc" }, { updatedAt: "desc" }],
+    });
+    const newest = siblings[0] ?? fresh;
+    if (!force && newest.access && newest.expiresAt.getTime() > Date.now() + 300_000) {
+      if (fresh.expiresAt.getTime() <= Date.now() + 300_000 && newest.refresh) {
+        await tx.connectedSoundCloudAccount.updateMany({
+          where: { urn: fresh.urn, access: { not: null } },
+          data: { access: newest.access, refresh: newest.refresh, expiresAt: newest.expiresAt },
+        });
+      }
+      return decrypt(newest.access);
+    }
+    const candidates = [...new Set([newest.refresh, fresh.refresh, ...siblings.map((s) => s.refresh)].filter((value): value is string => Boolean(value)))];
+    let lastError: unknown;
+    for (const candidate of candidates) {
+      try {
+        const tokens = await requestToken({ grant_type: "refresh_token", refresh_token: decrypt(candidate) });
+        const nextFields = tokenFields(tokens, candidate);
+        await tx.connectedSoundCloudAccount.updateMany({
+          where: { urn: fresh.urn, access: { not: null } },
+          data: nextFields,
+        });
+        return tokens.access_token;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError ?? new Error("Account refresh failed");
   }, { timeout: 14_000 });
 }
 

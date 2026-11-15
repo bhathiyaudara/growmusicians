@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { start as startWorkflow } from "workflow/api";
 import { auth } from "../../../auth";
-import { db, deduplicateSoundCloudAccounts, ensureAdminBootstrap, ensureUserSchema, mergeSoundCloudAccountInto } from "../../../lib/db";
+import { db, ensureAdminBootstrap, ensureUserSchema, mergeSoundCloudAccountInto } from "../../../lib/db";
 import { hashPassword } from "../../../lib/password";
 import { executeAction, executeActionBatch, TerminalActionError } from "../../../lib/scheduled-action";
 import { accessFor, profileSchema, setting, soundCloud, SoundCloudError } from "../../../lib/soundcloud";
@@ -68,8 +68,8 @@ async function syncAccount(id: string) {
     return soundCloud(await accessFor(id, true), "/me");
   });
   const profile = profileSchema.parse(await response.json());
-  await db.connectedSoundCloudAccount.update({
-    where: { id },
+  await db.connectedSoundCloudAccount.updateMany({
+    where: { urn: profile.urn },
     data: { name: profile.username, followers: profile.followers_count ?? 0, avatar: profile.avatar_url },
   });
 }
@@ -78,7 +78,7 @@ export async function GET() {
   const gate = await requireSuperAdmin();
   if ("error" in gate) return gate.error;
 
-  await deduplicateSoundCloudAccounts();
+  await ensureUserSchema();
   const now = Date.now();
   const cutoff24h = new Date(now - day);
 
@@ -162,16 +162,52 @@ export async function GET() {
   const generalActive = Boolean(generalWin && generalWin.resetsAt.getTime() > now);
   const pauseActive = Boolean(pauseWin && pauseWin.resetsAt.getTime() > now);
 
-  const uniqueAccountsMap = new Map<string, (typeof rawAccounts)[number]>();
+  type AccountOwnerInfo = {
+    accountId: string;
+    ownerId: string;
+    ownerEmail: string;
+    ownerName: string;
+    connected: boolean;
+  };
+  const groupedByUrn = new Map<
+    string,
+    {
+      representative: (typeof rawAccounts)[number];
+      connected: boolean;
+      actionCount: number;
+      owners: AccountOwnerInfo[];
+    }
+  >();
   for (const acc of rawAccounts) {
-    const existing = uniqueAccountsMap.get(acc.urn);
-    if (!existing || (!existing.access && acc.access)) {
-      uniqueAccountsMap.set(acc.urn, acc);
+    const isConnected = Boolean(acc.access);
+    const ownerInfo: AccountOwnerInfo = {
+      accountId: acc.id,
+      ownerId: acc.ownerId,
+      ownerEmail: acc.owner.email ?? "",
+      ownerName: [acc.owner.firstName, acc.owner.lastName].filter(Boolean).join(" "),
+      connected: isConnected,
+    };
+    const entry = groupedByUrn.get(acc.urn);
+    if (!entry) {
+      groupedByUrn.set(acc.urn, {
+        representative: acc,
+        connected: isConnected,
+        actionCount: acc._count.actions,
+        owners: [ownerInfo],
+      });
+      continue;
+    }
+    entry.owners.push(ownerInfo);
+    entry.actionCount += acc._count.actions;
+    if (isConnected) entry.connected = true;
+    const repConnected = Boolean(entry.representative.access);
+    if ((!repConnected && isConnected) || (repConnected === isConnected && acc.updatedAt > entry.representative.updatedAt)) {
+      entry.representative = acc;
     }
   }
-  const accounts = [...uniqueAccountsMap.values()];
+  const uniqueAccounts = [...groupedByUrn.values()];
 
-  const activeAccounts = accounts.filter((account) => Boolean(account.access)).length;
+  const activeAccounts = uniqueAccounts.filter((entry) => entry.connected).length;
 
   return Response.json({
     stats: {
@@ -179,10 +215,10 @@ export async function GET() {
       verifiedUsers: users.filter((u) => Boolean(u.email && u.emailVerified)).length,
       adminUsers: users.filter((u) => u.isAdmin).length,
       suspendedUsers: users.filter((u) => u.suspended).length,
-      totalAccounts: accounts.length,
+      totalAccounts: uniqueAccounts.length,
       activeAccounts,
-      disconnectedAccounts: accounts.length - activeAccounts,
-      totalFollowers: accounts.filter((a) => Boolean(a.access)).reduce((sum, a) => sum + a.followers, 0),
+      disconnectedAccounts: uniqueAccounts.length - activeAccounts,
+      totalFollowers: uniqueAccounts.filter((a) => a.connected).reduce((sum, a) => sum + a.representative.followers, 0),
       statusCounts,
       rateLimits: {
         generalUsed: generalActive ? generalWin!.used : 0,
@@ -209,7 +245,7 @@ export async function GET() {
       suspended: user.suspended,
       accountCount: user._count.accounts,
     })),
-    accounts: accounts.map((account) => ({
+    accounts: uniqueAccounts.map(({ representative: account, connected, actionCount, owners }) => ({
       id: account.id,
       ownerId: account.ownerId,
       ownerEmail: account.owner.email ?? "",
@@ -218,10 +254,11 @@ export async function GET() {
       name: account.name,
       followers: account.followers,
       avatar: account.avatar,
-      connected: Boolean(account.access),
+      connected,
       expiresAt: account.expiresAt.toISOString(),
       updatedAt: account.updatedAt.toISOString(),
-      actionCount: account._count.actions,
+      actionCount,
+      owners,
     })),
     actions: actions.map((action) => ({
       id: action.id,
@@ -377,12 +414,18 @@ export async function POST(request: Request) {
       }
 
       case "sync-all-accounts": {
-        const accounts = await db.connectedSoundCloudAccount.findMany({
+        const rawActive = await db.connectedSoundCloudAccount.findMany({
           where: { access: { not: null } },
-          select: { id: true },
+          select: { id: true, urn: true },
+          orderBy: { updatedAt: "desc" },
         });
-        if (!accounts.length) return fail("No active SoundCloud accounts to sync.", 404);
-        const results = await Promise.allSettled(accounts.map(({ id }) => syncAccount(id)));
+        if (!rawActive.length) return fail("No active SoundCloud accounts to sync.", 404);
+        const byUrn = new Map<string, (typeof rawActive)[number]>();
+        for (const item of rawActive) {
+          if (!byUrn.has(item.urn)) byUrn.set(item.urn, item);
+        }
+        const uniqueActive = [...byUrn.values()];
+        const results = await Promise.allSettled(uniqueActive.map(({ id }) => syncAccount(id)));
         const synced = results.filter((result) => result.status === "fulfilled").length;
         const failedCount = results.length - synced;
         if (!synced) {
@@ -391,7 +434,7 @@ export async function POST(request: Request) {
         }
         return Response.json({
           ok: true,
-          message: `Synced ${synced} of ${accounts.length} accounts${failedCount ? ` (${failedCount} failed)` : ""}.`,
+          message: `Synced ${synced} of ${uniqueActive.length} unique accounts${failedCount ? ` (${failedCount} failed)` : ""}.`,
         });
       }
 
@@ -439,19 +482,28 @@ export async function POST(request: Request) {
       case "disconnect-account": {
         const account = await db.connectedSoundCloudAccount.findUnique({
           where: { id: payload.accountId },
-          select: { id: true, name: true, access: true },
+          select: { id: true, urn: true, name: true },
         });
-        if (!account || !account.access) return fail("Account is already disconnected or missing.", 404);
-        const token = await accessFor(account.id).catch(() => null);
-        if (token) {
-          await soundCloud(token, "/disconnect", "POST").catch((error) => {
-            if (!(error instanceof SoundCloudError && error.status === 401)) throw error;
-          });
+        if (!account) return fail("Account is already disconnected or missing.", 404);
+        const siblingRows = await db.connectedSoundCloudAccount.findMany({
+          where: { urn: account.urn, access: { not: null } },
+          select: { id: true },
+          orderBy: { updatedAt: "desc" },
+        });
+        if (!siblingRows.length) return fail("Account is already disconnected or missing.", 404);
+        for (const row of siblingRows) {
+          const token = await accessFor(row.id).catch(() => null);
+          if (token) {
+            await soundCloud(token, "/disconnect", "POST").catch((error) => {
+              if (!(error instanceof SoundCloudError && error.status === 401)) throw error;
+            });
+            break;
+          }
         }
         await db.$transaction([
-          db.connectedSoundCloudAccount.update({ where: { id: account.id }, data: { access: null, refresh: null } }),
+          db.connectedSoundCloudAccount.updateMany({ where: { urn: account.urn }, data: { access: null, refresh: null } }),
           db.scheduledAction.updateMany({
-            where: { accountId: account.id, status: "Planned" },
+            where: { account: { urn: account.urn }, status: "Planned" },
             data: { status: "Cancelled", error: "Disconnected by Super Admin." },
           }),
         ]);
@@ -461,16 +513,16 @@ export async function POST(request: Request) {
       case "delete-account": {
         const account = await db.connectedSoundCloudAccount.findUnique({
           where: { id: payload.accountId },
-          select: { id: true, name: true },
+          select: { id: true, urn: true, name: true },
         });
         if (!account) return fail("Account not found.", 404);
         await db.$transaction(async (tx) => {
           await tx.scheduledAction.updateMany({
-            where: { accountId: account.id, parentId: { not: null } },
+            where: { account: { urn: account.urn }, parentId: { not: null } },
             data: { parentId: null },
           });
-          await tx.scheduledAction.deleteMany({ where: { accountId: account.id } });
-          await tx.connectedSoundCloudAccount.delete({ where: { id: account.id } });
+          await tx.scheduledAction.deleteMany({ where: { account: { urn: account.urn } } });
+          await tx.connectedSoundCloudAccount.deleteMany({ where: { urn: account.urn } });
         });
         return Response.json({ ok: true, message: `Deleted account ${account.name} and its history.` });
       }

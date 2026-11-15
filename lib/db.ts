@@ -48,52 +48,8 @@ export async function mergeSoundCloudAccountInto(
   });
 }
 
-async function mergeDuplicateAccounts(preferredOwnerId?: string) {
-  const rows = await db.connectedSoundCloudAccount.findMany({
-    select: {
-      id: true,
-      urn: true,
-      ownerId: true,
-      access: true,
-      updatedAt: true,
-      owner: { select: { email: true, isAdmin: true } },
-    },
-  });
-  const byUrn = new Map<string, typeof rows>();
-  for (const row of rows) {
-    const list = byUrn.get(row.urn);
-    if (list) list.push(row);
-    else byUrn.set(row.urn, [row]);
-  }
-  for (const group of byUrn.values()) {
-    if (group.length < 2) continue;
-    group.sort((a, b) => {
-      const aActive = a.access ? 1 : 0;
-      const bActive = b.access ? 1 : 0;
-      if (aActive !== bActive) return bActive - aActive;
-      if (preferredOwnerId) {
-        const aPref = a.ownerId === preferredOwnerId ? 1 : 0;
-        const bPref = b.ownerId === preferredOwnerId ? 1 : 0;
-        if (aPref !== bPref) return bPref - aPref;
-      }
-      const aAdmin = a.owner.isAdmin ? 1 : 0;
-      const bAdmin = b.owner.isAdmin ? 1 : 0;
-      if (aAdmin !== bAdmin) return bAdmin - aAdmin;
-      const aEmail = a.owner.email ? 1 : 0;
-      const bEmail = b.owner.email ? 1 : 0;
-      if (aEmail !== bEmail) return bEmail - aEmail;
-      return b.updatedAt.getTime() - a.updatedAt.getTime();
-    });
-    const [winner, ...duplicates] = group;
-    for (const dup of duplicates) {
-      await db.$transaction((tx) => mergeSoundCloudAccountInto(tx, winner.id, dup.id));
-    }
-  }
-}
-
-export async function deduplicateSoundCloudAccounts(preferredOwnerId?: string) {
+export async function deduplicateSoundCloudAccounts(_preferredOwnerId?: string) {
   await ensureUserSchema();
-  await mergeDuplicateAccounts(preferredOwnerId);
 }
 
 export async function ensureUserSchema() {
@@ -131,7 +87,6 @@ export async function ensureUserSchema() {
           });
         }
       }
-      await mergeDuplicateAccounts();
     })().catch((error) => {
       globalDb.growmusiciansSchemaReady = undefined;
       throw error;

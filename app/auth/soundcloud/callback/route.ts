@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth, signInWithSoundCloud } from "../../../../auth";
-import { db, deduplicateSoundCloudAccounts, ensureAdminBootstrap, ensureUserSchema } from "../../../../lib/db";
+import { db, ensureAdminBootstrap, ensureUserSchema } from "../../../../lib/db";
 import { profileSchema, requestToken, setting, soundCloud, tokenFields } from "../../../../lib/soundcloud";
 import { soundCloudOAuthCookie } from "../../../../lib/soundcloud-oauth";
 
@@ -20,19 +20,35 @@ export async function GET(request: NextRequest) {
       const token = await requestToken({ grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: setting("SOUNDCLOUD_REDIRECT_URI") });
       const me = profileSchema.parse(await (await soundCloud(token.access_token, "/me")).json());
       await ensureUserSchema();
-      const existing = signIn ? await db.connectedSoundCloudAccount.findFirst({ where: { urn: me.urn }, select: { ownerId: true } }) : null;
-      const ownerId = signIn ? (existing?.ownerId ?? me.urn) : owner;
+      let ownerId: string;
       if (signIn) {
-        const existingUser = await db.user.findUnique({ where: { id: ownerId }, select: { suspended: true } });
-        if (existingUser?.suspended) throw new Error("Account suspended");
+        const directUser = await db.user.findUnique({ where: { id: me.urn }, select: { id: true, suspended: true } });
+        if (directUser) {
+          if (directUser.suspended) throw new Error("Account suspended");
+          ownerId = directUser.id;
+        } else {
+          const existing = await db.connectedSoundCloudAccount.findFirst({
+            where: { urn: me.urn },
+            select: { ownerId: true, owner: { select: { suspended: true } } },
+            orderBy: [{ owner: { isAdmin: "desc" } }, { updatedAt: "asc" }],
+          });
+          if (existing?.owner.suspended) throw new Error("Account suspended");
+          ownerId = existing?.ownerId ?? me.urn;
+        }
+      } else {
+        if (!owner) throw new Error("Missing SoundCloud session owner");
+        ownerId = owner;
       }
       const fields = { ...tokenFields(token), name: me.username, followers: me.followers_count ?? 0, avatar: me.avatar_url };
       await db.$transaction([
         db.user.upsert({ where: { id: ownerId }, update: {}, create: { id: ownerId } }),
         db.connectedSoundCloudAccount.upsert({ where: { ownerId_urn: { ownerId, urn: me.urn } }, update: fields, create: { ...fields, ownerId, urn: me.urn } }),
+        db.connectedSoundCloudAccount.updateMany({
+          where: { urn: me.urn, access: { not: null } },
+          data: fields,
+        }),
       ]);
       await ensureAdminBootstrap(ownerId);
-      await deduplicateSoundCloudAccounts(connect ? ownerId : undefined);
       if (signIn) {
         const signedIn = new URL(await signInWithSoundCloud(ownerId, me.username), request.url);
         if (signedIn.origin !== redirect.origin || signedIn.pathname !== "/" || signedIn.searchParams.has("error")) throw new Error("Could not create the SoundCloud session");
