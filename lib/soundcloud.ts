@@ -1,0 +1,121 @@
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { z } from "zod";
+import { db } from "./db";
+import { parseTrack } from "../components/scheduler";
+
+export const API = "https://api.soundcloud.com";
+export const TOKEN_URL = "https://secure.soundcloud.com/oauth/token";
+
+export function setting(key: string) {
+  const value = process.env[key];
+  if (!value) throw new Error(`Missing setting ${key}`);
+  return value;
+}
+
+const getKey = () => {
+  const key = Buffer.from(setting("TOKEN_ENCRYPTION_KEY"), "base64");
+  if (key.length !== 32) throw new Error("TOKEN_ENCRYPTION_KEY must decode to 32 bytes");
+  return key;
+};
+
+export function encrypt(value: string) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", getKey(), iv);
+  const data = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64url");
+}
+
+function decrypt(value: string) {
+  const bytes = Buffer.from(value, "base64url");
+  const cipher = createDecipheriv("aes-256-gcm", getKey(), bytes.subarray(0, 12));
+  cipher.setAuthTag(bytes.subarray(12, 28));
+  return Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString();
+}
+
+export class SoundCloudError extends Error {
+  constructor(public status: number, public retryAt?: Date) { super(`SoundCloud returned HTTP ${status}`); }
+}
+
+function retryDate(headers: Headers) {
+  const after = headers.get("retry-after");
+  const reset = headers.get("x-ratelimit-reset");
+  if (after && /^\d+$/.test(after)) return new Date(Date.now() + Number(after) * 1000);
+  const date = after ?? reset;
+  if (date && /^\d+$/.test(date)) return new Date(Number(date) * 1000);
+  const parsed = date ? Date.parse(date) : NaN;
+  return Number.isFinite(parsed) ? new Date(parsed) : new Date(Date.now() + 60_000);
+}
+
+export async function requestToken(parameters: Record<string, string>) {
+  const response = await fetch(TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: new URLSearchParams({ ...parameters, client_id: setting("SOUNDCLOUD_CLIENT_ID"), client_secret: setting("SOUNDCLOUD_CLIENT_SECRET") }),
+    signal: AbortSignal.timeout(8000),
+    redirect: "error",
+  });
+  if (!response.ok) throw new SoundCloudError(response.status, retryDate(response.headers));
+  return z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1), expires_in: z.number().positive() }).parse(await response.json());
+}
+
+export function tokenFields(token: Awaited<ReturnType<typeof requestToken>>) {
+  return { access: encrypt(token.access_token), refresh: encrypt(token.refresh_token), expiresAt: new Date(Date.now() + token.expires_in * 1000) };
+}
+
+export async function accessFor(id: string) {
+  const account = await db.connectedSoundCloudAccount.findUniqueOrThrow({ where: { id } });
+  if (account.access && account.expiresAt.getTime() > Date.now() + 60_000) return decrypt(account.access);
+
+  return db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "ConnectedSoundCloudAccount" WHERE id = ${id} FOR UPDATE`;
+    const fresh = await tx.connectedSoundCloudAccount.findUniqueOrThrow({ where: { id } });
+    if (!fresh.refresh || !fresh.access) throw new Error("Account disconnected");
+    if (fresh.expiresAt.getTime() > Date.now() + 60_000) return decrypt(fresh.access);
+    const tokens = await requestToken({ grant_type: "refresh_token", refresh_token: decrypt(fresh.refresh) });
+    await tx.connectedSoundCloudAccount.update({ where: { id }, data: tokenFields(tokens) });
+    return tokens.access_token;
+  }, { timeout: 14_000 });
+}
+
+async function claimRequest() {
+  const rows = await db.$queryRaw<{ used: number }[]>`
+    INSERT INTO "ApiWindow" ("key", "used", "resetsAt") VALUES ('soundcloud-general', 1, NOW() + INTERVAL '1 minute')
+    ON CONFLICT ("key") DO UPDATE
+      SET "used" = CASE WHEN "ApiWindow"."resetsAt" <= NOW() THEN 1 ELSE "ApiWindow"."used" + 1 END,
+          "resetsAt" = CASE WHEN "ApiWindow"."resetsAt" <= NOW() THEN NOW() + INTERVAL '1 minute' ELSE "ApiWindow"."resetsAt" END
+      WHERE "ApiWindow"."used" < 60 OR "ApiWindow"."resetsAt" <= NOW()
+    RETURNING "used"`;
+  if (!rows.length) throw new SoundCloudError(429, new Date(Date.now() + 60_000));
+}
+
+export async function soundCloud(token: string, path: string, method = "GET") {
+  const url = new URL(path, API);
+  if (url.origin !== API) throw new Error("Invalid SoundCloud API location");
+  await claimRequest();
+  const response = await fetch(url, { method, headers: { Authorization: `OAuth ${token}`, Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(8000), cache: "no-store" });
+  if (!response.ok && !(url.pathname === "/resolve" && method === "GET" && response.status === 302)) throw new SoundCloudError(response.status, retryDate(response.headers));
+  return response;
+}
+
+export const profileSchema = z.object({ urn: z.string().regex(/^soundcloud:users:\d+$/), username: z.string().min(1), followers_count: z.number().int().nonnegative().optional(), avatar_url: z.url().nullable().optional() });
+const trackSchema = z.object({ urn: z.string().regex(/^soundcloud:tracks:\d+$/), title: z.string().min(1), artwork_url: z.url().nullable().optional(), duration: z.number().optional(), permalink_url: z.url(), user: z.object({ username: z.string() }).optional() });
+export async function resolveTrack(token: string, url: string) {
+  const response = await soundCloud(token, `/resolve?url=${encodeURIComponent(url)}`);
+  const location = response.headers.get("location");
+  const resolved = response.status === 302 && location ? await soundCloud(token, location) : response;
+  const track = trackSchema.parse(await resolved.json());
+  return { urn: track.urn, title: track.title, url: parseTrack(track.permalink_url)?.url ?? url, artwork: track.artwork_url, artist: track.user?.username, duration: track.duration };
+}
+
+export async function alreadyReposted(token: string, urn: string) {
+  let next: string | null = "/me/reposts/tracks?linked_partitioning=true&limit=200";
+  const pageSchema = z.object({ collection: z.array(z.object({ urn: z.string() })), next_href: z.string().nullable().optional() });
+  for (let page = 0; next && page < 5; page++) {
+    const response = await soundCloud(token, next);
+    const tracks = pageSchema.parse(await response.json());
+    if (tracks.collection.some((track) => track.urn === urn)) return true;
+    next = tracks.next_href ?? null;
+  }
+  if (next) throw new Error("Could not verify existing reposts");
+  return false;
+}

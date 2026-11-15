@@ -1,0 +1,88 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id
+  accounts  ConnectedSoundCloudAccount[]
+  templates AutoTemplate[]
+}
+
+model ConnectedSoundCloudAccount {
+  id         String   @id @default(cuid())
+  ownerId    String
+  owner      User     @relation(fields: [ownerId], references: [id])
+  urn        String
+  name       String
+  followers  Int
+  avatar     String?
+  access     String?
+  refresh    String?
+  expiresAt  DateTime
+  updatedAt  DateTime @updatedAt
+  actions    ScheduledAction[]
+
+  @@unique([ownerId, urn])
+}
+
+model AutoTemplate {
+  ownerId     String
+  owner       User @relation(fields: [ownerId], references: [id])
+  name        String
+  accountGap  Int
+  trackGap    Int
+  removeAfter Int
+
+  @@id([ownerId, name])
+}
+
+enum ActionKind {
+  Repost
+  Unrepost
+}
+
+enum ActionStatus {
+  Planned
+  Running
+  Completed
+  Cancelled
+  Skipped
+  Failed
+}
+
+model ScheduledAction {
+  id          String @id @default(cuid())
+  accountId   String
+  account     ConnectedSoundCloudAccount @relation(fields: [accountId], references: [id])
+  parentId    String?
+  parent      ScheduledAction? @relation("Removal", fields: [parentId], references: [id])
+  children    ScheduledAction[] @relation("Removal")
+  trackUrn    String
+  track       String
+  url         String
+  kind        ActionKind
+  status      ActionStatus @default(Planned)
+  at          DateTime
+  dueAt       DateTime
+  startedAt   DateTime?
+  executedAt  DateTime?
+  error       String?
+  triedAt     DateTime?
+  removeAfter Int?
+
+  @@unique([accountId, trackUrn, kind, at])
+  @@index([status, dueAt])
+  @@index([triedAt])
+  @@index([accountId, triedAt])
+}
+
+model ApiWindow {
+  key       String @id
+  used      Int
+  resetsAt  DateTime
+}
