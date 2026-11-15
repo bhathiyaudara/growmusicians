@@ -150,6 +150,115 @@ function buildOrderedTrackPool(
   return [...priority, ...fallback];
 }
 
+function createSeededRng(seedInput: string): () => number {
+  let state = 2166136261;
+  for (let i = 0; i < seedInput.length; i += 1) {
+    state ^= seedInput.charCodeAt(i);
+    state = Math.imul(state, 16777619);
+  }
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function shuffleWithRng<T>(items: T[], rng: () => number): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+/**
+ * Spread active accounts evenly and randomly across all timeline slots using stratified
+ * bucketing by action tier so overlapping superfans are distributed naturally over the full schedule.
+ */
+function distributeAccountsAcrossSlots(
+  activeTrackTargets: Account[],
+  counts: number[],
+  rng: () => number,
+): Account[] {
+  const nTotal = activeTrackTargets.length;
+  if (nTotal <= 1) return [...activeTrackTargets];
+
+  const tiers = [...new Set(counts.filter((count) => count > 0 && count < nTotal).concat(nTotal))].sort((a, b) => a - b);
+  const used = new Array<boolean>(nTotal).fill(false);
+  const result = new Array<Account>(nTotal);
+  let prevCount = 0;
+
+  for (const targetCount of tiers) {
+    const tierAccounts = shuffleWithRng(activeTrackTargets.slice(prevCount, targetCount), rng);
+    prevCount = targetCount;
+    if (!tierAccounts.length) continue;
+
+    if (targetCount === nTotal) {
+      const remainingSlots: number[] = [];
+      for (let i = 0; i < nTotal; i += 1) {
+        if (!used[i]) remainingSlots.push(i);
+      }
+      const shuffledSlots = shuffleWithRng(remainingSlots, rng);
+      for (let i = 0; i < tierAccounts.length; i += 1) {
+        const slot = shuffledSlots[i];
+        used[slot] = true;
+        result[slot] = tierAccounts[i];
+      }
+      continue;
+    }
+
+    const buckets = Array.from({ length: targetCount }, (_, index) => {
+      const start = Math.floor((index * nTotal) / targetCount);
+      const end = Math.max(start, Math.floor(((index + 1) * nTotal) / targetCount) - 1);
+      let occupiedCount = 0;
+      const freeSlots: number[] = [];
+      for (let slot = start; slot <= end; slot += 1) {
+        if (used[slot]) occupiedCount += 1;
+        else freeSlots.push(slot);
+      }
+      return { index, width: end - start + 1, occupiedCount, freeSlots, randKey: rng() };
+    });
+
+    const chosenBuckets = buckets
+      .filter((bucket) => bucket.freeSlots.length > 0)
+      .sort((a, b) => a.occupiedCount - b.occupiedCount || a.randKey - b.randKey)
+      .slice(0, tierAccounts.length)
+      .sort((a, b) => a.index - b.index);
+
+    const chosenSlots: number[] = [];
+    let lastChosen = -Infinity;
+    for (const bucket of chosenBuckets) {
+      const minGap = Math.max(2, Math.floor(bucket.width * 0.35));
+      const spaced = bucket.freeSlots.filter((slot) => slot - lastChosen >= minGap);
+      const pool = spaced.length ? spaced : bucket.freeSlots;
+      const slot = pool[Math.floor(rng() * pool.length)];
+      used[slot] = true;
+      chosenSlots.push(slot);
+      lastChosen = slot;
+    }
+
+    if (chosenSlots.length < tierAccounts.length) {
+      const leftovers: number[] = [];
+      for (let i = 0; i < nTotal; i += 1) {
+        if (!used[i]) leftovers.push(i);
+      }
+      const extraSlots = shuffleWithRng(leftovers, rng).slice(0, tierAccounts.length - chosenSlots.length);
+      for (const slot of extraSlots) {
+        used[slot] = true;
+        chosenSlots.push(slot);
+      }
+    }
+
+    for (let i = 0; i < tierAccounts.length; i += 1) {
+      result[chosenSlots[i]] = tierAccounts[i];
+    }
+  }
+
+  return result;
+}
+
 export function planSchedule(
   tracks: Track[],
   targets: Account[],
@@ -247,11 +356,30 @@ export function planSchedule(
       minutes: eff.accountGap * Math.max(0, activeTrackTargets.length - 1) + timing.trackGap,
     });
 
+    const rng = createSeededRng(
+      [
+        trackKey,
+        trackStart.toMillis(),
+        eff.accountGap,
+        repostCount,
+        likeCount,
+        commentCount,
+        followCount,
+        activeTrackTargets.map((account) => account.id ?? account.name).join(","),
+      ].join("|"),
+    );
+    const scheduledAccounts = distributeAccountsAcrossSlots(
+      activeTrackTargets,
+      [repostCount, likeCount, commentCount, followCount],
+      rng,
+    );
+
     let commentCounter = 0;
-    for (let accountIndex = 0; accountIndex < activeTrackTargets.length; accountIndex += 1) {
-      const account = activeTrackTargets[accountIndex];
-      const at = trackStart.plus({ minutes: accountIndex * eff.accountGap });
-      const pair = `${trackIndex}-${accountIndex}`;
+    for (let slotIndex = 0; slotIndex < scheduledAccounts.length; slotIndex += 1) {
+      const account = scheduledAccounts[slotIndex];
+      const jitterSeconds = slotIndex === 0 ? 0 : Math.floor(rng() * Math.min(45, Math.max(1, eff.accountGap * 45)));
+      const at = trackStart.plus({ minutes: slotIndex * eff.accountGap, seconds: jitterSeconds });
+      const pair = `${trackIndex}-${slotIndex}`;
       const accountId = account.id ?? account.name;
       const common = {
         track: track.title,
