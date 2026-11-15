@@ -1,11 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { auth } from "../../../../auth";
 import { setting } from "../../../../lib/soundcloud";
+import { soundCloudOAuthCookie } from "../../../../lib/soundcloud-oauth";
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
+  if (process.env.APP_MODE !== "live") return new Response("SoundCloud sign-in is unavailable in preview mode.", { status: 404 });
   const session = await auth();
-  if (!session?.ownerId) return new Response("Sign in first", { status: 401 });
+  const signingIn = request.nextUrl.searchParams.get("intent") === "signin";
+  if (signingIn && session?.ownerId) return NextResponse.redirect(new URL("/", request.url));
+  if (!signingIn && !session?.ownerId) return new Response("Sign in first", { status: 401 });
+
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(48).toString("base64url");
   const target = new URL("https://secure.soundcloud.com/authorize");
@@ -17,9 +22,8 @@ export async function GET(request: Request) {
     code_challenge_method: "S256",
     state,
   }).toString();
-  const response = NextResponse.redirect(target);
-  response.cookies.set("gm-sc-oauth", [session.ownerId, state, verifier].join("."), {
-    httpOnly: true, secure: new URL(request.url).protocol === "https:", sameSite: "lax", maxAge: 600, path: "/auth/soundcloud",
-  });
+  const response = NextResponse.redirect(target, { headers: { "Cache-Control": "no-store" } });
+  const { name, options } = soundCloudOAuthCookie(request);
+  response.cookies.set(name, [signingIn ? "signin" : "connect", session?.ownerId ?? "", state, verifier].join("."), { ...options, maxAge: 600 });
   return response;
 }

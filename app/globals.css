@@ -138,7 +138,7 @@ td:nth-child(4) { white-space: nowrap; }
 }
 
 .login { display: grid; min-height: 100vh; place-items: center; padding: 20px; }
-.login form { margin-top: 22px; }
+.login-actions { margin-top: 22px; }
 .account-controls { display: flex; gap: 7px; flex-wrap: wrap; justify-content: end; }
 
 .outcome { display: block; color: var(--muted); margin-top: 4px; }

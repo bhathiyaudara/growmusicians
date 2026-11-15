@@ -11,8 +11,8 @@ A private SoundCloud repost planner. The scheduler imports tracks, selects accou
 
 ## Configure the live app
 
-1. Create a GitHub OAuth app for dashboard sign-in. Use `https://app.grooveentertainments.com/api/auth/callback/github` as its callback. Set `OWNER_GITHUB_ID` to your numeric GitHub account ID.
-2. In SoundCloud, register `https://app.grooveentertainments.com/auth/soundcloud/callback`. The connected account may differ from the GitHub dashboard account. Connect each SoundCloud account separately.
+1. In SoundCloud, register `https://app.grooveentertainments.com/auth/soundcloud/callback`. This callback handles both dashboard sign-in and additional connections.
+2. Sign in with **Continue with SoundCloud**. The first authorization creates your workspace and connects that account. Use **Accounts → Connect SoundCloud** to add another account after signing in.
 3. Set `APP_MODE=live` and provision PostgreSQL. Apply migrations using `npm run db:deploy` in an environment with access to your database. For a local database and Redis, run `docker compose up -d`, use `postgresql://growmusicians:growmusicians-local@localhost:5432/growmusicians` and `redis://localhost:6379`, and register matching local callback URLs if testing locally.
 4. Enter the values from [.env.example](.env.example) in the appropriate server environment. Generate independent values for `AUTH_SECRET` and `TOKEN_ENCRYPTION_KEY` with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"`. Keep a secure backup of the encryption key to retain access to stored tokens.
 5. Import the repository into a dedicated Vercel project and attach `app.grooveentertainments.com`. Apply the DNS record shown in **Settings → Domains** at the domain's DNS provider. Keep the current main domain configuration in place.
@@ -21,7 +21,7 @@ A private SoundCloud repost planner. The scheduler imports tracks, selects accou
 ## Architecture
 
 ```text
-Browser → Vercel / Next.js → Auth.js / GitHub
+Browser → Vercel / Next.js → Auth.js session
            |           └──→ SoundCloud OAuth, account reads and track resolution
            ↓
       PostgreSQL ←── status and outcomes ─── Node.js worker → SoundCloud writes

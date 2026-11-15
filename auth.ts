@@ -1,24 +1,41 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import NextAuth from "next-auth";
-import GitHub from "next-auth/providers/github";
+import Credentials from "next-auth/providers/credentials";
 
 declare module "next-auth" {
   interface Session { ownerId?: string }
 }
 
-export const { auth, handlers, signIn, signOut } = NextAuth({
-  providers: [GitHub],
+// Only the server-side OAuth callback can provide an authenticated identity.
+const soundCloudIdentity = new AsyncLocalStorage<{ id: string; name: string }>();
+
+const { auth, handlers, signIn } = NextAuth({
+  providers: [
+    Credentials({
+      id: "soundcloud",
+      name: "SoundCloud",
+      credentials: {},
+      authorize: () => soundCloudIdentity.getStore() ?? null,
+    }),
+  ],
+  pages: { signIn: "/" },
   session: { strategy: "jwt" },
   callbacks: {
-    signIn({ account }) {
-      return Boolean(account?.providerAccountId && account.providerAccountId === process.env.OWNER_GITHUB_ID);
-    },
-    jwt({ token, account }) {
-      if (account) token.ownerId = account.providerAccountId;
+    jwt({ token, account, user }) {
+      if (account?.provider === "soundcloud" && user?.id) token.ownerId = user.id;
       return token;
     },
     session({ session, token }) {
-      if (typeof token.ownerId === "string" && token.ownerId === process.env.OWNER_GITHUB_ID) session.ownerId = token.ownerId;
+      if (typeof token.ownerId === "string" && /^soundcloud:users:\d+$/.test(token.ownerId)) session.ownerId = token.ownerId;
       return session;
     },
   },
 });
+
+export { auth, handlers };
+
+export function signInWithSoundCloud(id: string, name: string) {
+  return soundCloudIdentity.run({ id, name }, () =>
+    signIn("soundcloud", { redirectTo: "/", redirect: false }),
+  );
+}
