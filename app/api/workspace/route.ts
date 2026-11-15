@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { auth } from "../../../auth";
 import { db, ensureUserSchema } from "../../../lib/db";
+import { generateVerificationCode, sendVerificationEmail } from "../../../lib/email";
 import { hashPassword } from "../../../lib/password";
 import { start as startWorkflow } from "workflow/api";
 import { runScheduledActions } from "../../../workflows/scheduled-actions";
@@ -40,8 +41,9 @@ const userInput = z.discriminatedUnion("op", [
     address: z.string().trim().max(300).optional(),
     country: z.string().trim().max(100).optional(),
     marketingEmails: z.boolean().optional(),
-    genres: z.array(z.string().trim().min(1).max(40)).max(5).optional(),
   }),
+  z.object({ op: z.literal("send-verification") }),
+  z.object({ op: z.literal("verify-email"), code: z.string().trim().regex(/^\d{6}$/) }),
 ]);
 const fail = (error: string, status = 400) => Response.json({ error }, { status });
 
@@ -68,7 +70,7 @@ export async function GET() {
     db.autoTemplate.findMany({ where: { ownerId }, select: { name: true, accountGap: true, trackGap: true, removeAfter: true }, orderBy: { name: "asc" } }),
     db.user.findUnique({
       where: { id: ownerId },
-      select: { id: true, email: true, passwordHash: true, firstName: true, lastName: true, address: true, country: true, marketingEmails: true, genres: true },
+      select: { id: true, email: true, emailVerified: true, verificationCode: true, passwordHash: true, firstName: true, lastName: true, address: true, country: true, marketingEmails: true },
     }),
   ]);
   const expiring = rawAccounts.filter(({ expiresAt }) => expiresAt.getTime() <= Date.now() + 10 * 60_000);
@@ -77,13 +79,14 @@ export async function GET() {
   const profile = {
     id: ownerId,
     email: user?.email ?? "",
+    emailVerified: Boolean(user?.email && user?.emailVerified),
+    pendingVerificationCode: !process.env.RESEND_API_KEY && user?.email && !user?.emailVerified ? (user?.verificationCode ?? undefined) : undefined,
     hasPassword: Boolean(user?.passwordHash),
     firstName: user?.firstName ?? "",
     lastName: user?.lastName ?? "",
     address: user?.address ?? "",
     country: user?.country ?? "Sri Lanka",
     marketingEmails: user?.marketingEmails ?? false,
-    genres: user?.genres ?? [],
   };
   return Response.json({ accounts, actions: actions.map((action) => ({ id: action.id, track: action.track, account: action.account.name, url: action.url, kind: action.kind, at: action.at, status: action.status, error: action.error, executedAt: action.executedAt, dueAt: action.dueAt, accountId: action.accountId, trackUrn: action.trackUrn, comment: action.comment })), templates, profile });
 }
@@ -97,6 +100,16 @@ export async function POST(request: Request) {
   const payload = input.data;
 
   try {
+    if (!["save-profile", "send-verification", "verify-email"].includes(payload.op)) {
+      await ensureUserSchema();
+      const currentUser = await db.user.findUnique({
+        where: { id: ownerId },
+        select: { email: true, emailVerified: true },
+      });
+      if (!currentUser?.email || !currentUser.emailVerified) {
+        return fail("Add and verify your email address before using the platform.", 403);
+      }
+    }
     switch (payload.op) {
       case "import":
       case "search-tracks": {
@@ -223,24 +236,25 @@ export async function POST(request: Request) {
       }
       case "save-profile": {
         await ensureUserSchema();
-        const existingUser = await db.user.findUnique({ where: { id: ownerId }, select: { id: true, email: true, passwordHash: true } });
-        const nextEmail = payload.email !== undefined ? payload.email.trim().toLowerCase() : (existingUser?.email ?? "");
-        if (payload.email !== undefined && nextEmail !== (existingUser?.email ?? "")) {
-          if (nextEmail && (payload.confirmEmail?.trim().toLowerCase() ?? "") !== nextEmail) {
+        const existingUser = await db.user.findUnique({
+          where: { id: ownerId },
+          select: { id: true, email: true, emailVerified: true, passwordHash: true },
+        });
+        const nextEmail = (payload.email !== undefined ? payload.email : existingUser?.email ?? "").trim().toLowerCase();
+        if (!nextEmail) return fail("An email address is required.");
+        if (nextEmail !== (existingUser?.email ?? "")) {
+          if ((payload.confirmEmail?.trim().toLowerCase() ?? "") !== nextEmail) {
             return fail("Email addresses do not match.");
           }
-          if (nextEmail) {
-            const conflict = await db.user.findFirst({ where: { email: nextEmail, id: { not: ownerId } }, select: { id: true } });
-            if (conflict) return fail("That email address is already linked to another account.", 409);
-          }
+          const conflict = await db.user.findFirst({ where: { email: nextEmail, id: { not: ownerId } }, select: { id: true } });
+          if (conflict) return fail("That email address is already linked to another account.", 409);
         }
         const password = payload.password ?? "";
         if (password) {
           if (password.length < 8) return fail("Password must be at least 8 characters.");
           if (password !== (payload.confirmPassword ?? "")) return fail("Passwords do not match.");
-          if (!nextEmail) return fail("Enter and confirm an email address before setting a password.");
-        } else if (payload.email !== undefined && !nextEmail && existingUser?.passwordHash) {
-          return fail("An email address is required while email login is active.");
+        } else if (!existingUser?.passwordHash) {
+          return fail("Set a password of at least 8 characters so you can always sign in with your email.");
         }
         const updateData: {
           email?: string | null;
@@ -249,18 +263,74 @@ export async function POST(request: Request) {
           address?: string | null;
           country?: string | null;
           marketingEmails?: boolean;
-          genres?: string[];
           passwordHash?: string;
+          emailVerified?: boolean;
+          verificationCode?: string | null;
+          verificationExpiresAt?: Date | null;
         } = {};
-        if (payload.email !== undefined) updateData.email = nextEmail || null;
+        if (payload.email !== undefined) updateData.email = nextEmail;
         if (payload.firstName !== undefined) updateData.firstName = payload.firstName || null;
         if (payload.lastName !== undefined) updateData.lastName = payload.lastName || null;
         if (payload.address !== undefined) updateData.address = payload.address || null;
         if (payload.country !== undefined) updateData.country = payload.country || null;
         if (payload.marketingEmails !== undefined) updateData.marketingEmails = payload.marketingEmails;
-        if (payload.genres !== undefined) updateData.genres = [...new Set(payload.genres)];
         if (password) updateData.passwordHash = hashPassword(password);
-        await db.user.upsert({ where: { id: ownerId }, create: { id: ownerId, ...updateData }, update: updateData });
+
+        const needsVerification = nextEmail !== (existingUser?.email ?? "") || !existingUser?.emailVerified;
+        let verificationCode: string | undefined;
+        let delivered = false;
+        if (needsVerification) {
+          const { code, expiresAt } = generateVerificationCode();
+          updateData.email = nextEmail;
+          updateData.emailVerified = false;
+          updateData.verificationCode = code;
+          updateData.verificationExpiresAt = expiresAt;
+          await db.user.upsert({ where: { id: ownerId }, create: { id: ownerId, ...updateData }, update: updateData });
+          const delivery = await sendVerificationEmail({ to: nextEmail, code, origin: new URL(setting("AUTH_URL")).origin });
+          delivered = delivery.delivered;
+          if (!delivered) verificationCode = code;
+        } else {
+          await db.user.upsert({ where: { id: ownerId }, create: { id: ownerId, ...updateData }, update: updateData });
+        }
+        return Response.json({ ok: true, verificationRequired: needsVerification, delivered, verificationCode });
+      }
+      case "send-verification": {
+        await ensureUserSchema();
+        const user = await db.user.findUnique({ where: { id: ownerId }, select: { email: true, emailVerified: true } });
+        if (!user?.email) return fail("Save an email address first.");
+        if (user.emailVerified) return Response.json({ ok: true, alreadyVerified: true });
+        const { code, expiresAt } = generateVerificationCode();
+        await db.user.update({
+          where: { id: ownerId },
+          data: { verificationCode: code, verificationExpiresAt: expiresAt },
+        });
+        const delivery = await sendVerificationEmail({ to: user.email, code, origin: new URL(setting("AUTH_URL")).origin });
+        return Response.json({
+          ok: true,
+          delivered: delivery.delivered,
+          verificationCode: delivery.delivered ? undefined : code,
+        });
+      }
+      case "verify-email": {
+        await ensureUserSchema();
+        const user = await db.user.findUnique({
+          where: { id: ownerId },
+          select: { email: true, emailVerified: true, verificationCode: true, verificationExpiresAt: true },
+        });
+        if (!user?.email) return fail("Save an email address first.");
+        if (user.emailVerified) return Response.json({ ok: true });
+        if (
+          !user.verificationCode ||
+          user.verificationCode !== payload.code ||
+          !user.verificationExpiresAt ||
+          user.verificationExpiresAt.getTime() <= Date.now()
+        ) {
+          return fail("Invalid or expired verification code. Request a new code.");
+        }
+        await db.user.update({
+          where: { id: ownerId },
+          data: { emailVerified: true, verificationCode: null, verificationExpiresAt: null },
+        });
         return Response.json({ ok: true });
       }
     }

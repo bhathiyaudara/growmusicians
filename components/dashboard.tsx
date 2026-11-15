@@ -26,27 +26,27 @@ type View = typeof nav[number]["name"];
 type UserProfile = {
   id?: string;
   email: string;
+  emailVerified: boolean;
+  pendingVerificationCode?: string;
   hasPassword: boolean;
   firstName: string;
   lastName: string;
   address: string;
   country: string;
   marketingEmails: boolean;
-  genres: string[];
 };
 const defaultProfile: UserProfile = {
   email: "",
+  emailVerified: false,
   hasPassword: false,
   firstName: "",
   lastName: "",
   address: "",
   country: "Sri Lanka",
   marketingEmails: false,
-  genres: [],
 };
 const profileStorageKey = "gm-profile-v1";
 const countries = ["Sri Lanka", "United States", "United Kingdom", "Canada", "Australia", "Germany", "France", "Netherlands", "India", "Japan", "Singapore", "United Arab Emirates", "Brazil", "South Africa"];
-const allGenres = ["Organic house", "Bass", "Electronic", "Hiphop", "Latin house", "Tearout", "House", "Wonk", "Deep tech", "Minimal house", "Hiphop & trap", "Melodic techno", "Edm", "Singer songwriter", "Dubstep", "Tech house", "Techno", "Drum & bass", "Afro house", "Progressive house"];
 const timeZoneKey = "gm-time-zone-v1";
 const availableTimeZones = Intl.supportedValuesOf?.("timeZone") ?? [
   "Africa/Johannesburg", "America/Chicago", "America/Los_Angeles", "America/New_York", "America/Sao_Paulo",
@@ -80,14 +80,16 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   const [actions, setActions] = useState<Action[]>([]);
   const [message, setMessage] = useState("");
   const [ready, setReady] = useState(false);
+  const [workspaceLoaded, setWorkspaceLoaded] = useState(!live);
   const [busy, setBusy] = useState(false);
   const [connectedAccounts, setConnectedAccounts] = useState<typeof accounts>([]);
   const [profile, setProfile] = useState<UserProfile>(defaultProfile);
+  const [savedEmail, setSavedEmail] = useState("");
   const [confirmEmail, setConfirmEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [genreSearch, setGenreSearch] = useState("");
-  const [genreOffset, setGenreOffset] = useState(0);
+  const [verificationCodeInput, setVerificationCodeInput] = useState("");
+  const [fallbackCode, setFallbackCode] = useState("");
   const available = live ? connectedAccounts : accounts;
 
   async function refreshWorkspace() {
@@ -96,7 +98,10 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     setActions(result.actions);
     if (result.profile) {
       setProfile(result.profile);
+      setSavedEmail(result.profile.email);
       setConfirmEmail(result.profile.email);
+      if (result.profile.pendingVerificationCode) setFallbackCode(result.profile.pendingVerificationCode);
+      else if (result.profile.emailVerified) setFallbackCode("");
     }
   }
 
@@ -123,19 +128,29 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
 
   useEffect(() => {
     if (live) {
-      const oauth = new URLSearchParams(window.location.search).get("oauth");
-      if (oauth) {
-        setView("Accounts");
+      const params = new URLSearchParams(window.location.search);
+      const oauth = params.get("oauth");
+      const verified = params.get("verified");
+      const verify = params.get("verify");
+      if (oauth) setView("Accounts");
+      if (verify === "required") setView("Account settings");
+      if (oauth || verified || verify) {
         window.history.replaceState(null, "", "/");
       }
       void refreshWorkspace().then(() => {
         if (oauth) setMessage(oauth === "connected" ? "SoundCloud account connected." : "Could not connect the SoundCloud account.");
-      }).catch(() => setMessage("Could not load the workspace."));
+        else if (verified === "1") setMessage("Email verified! Your Growmusicians Studio account is now unlocked.");
+        else if (verified === "invalid") setMessage("Verification link is invalid or expired. Request a new code below.");
+        else if (verify === "required") setMessage("Add and verify your email address before connecting additional SoundCloud accounts.");
+      }).catch(() => setMessage("Could not load the workspace."))
+        .finally(() => setWorkspaceLoaded(true));
     } else {
       setActions(getSaved("gm-actions-v1", []));
       const savedProfile = getSaved<UserProfile>(profileStorageKey, defaultProfile);
       setProfile(savedProfile);
+      setSavedEmail(savedProfile.email);
       setConfirmEmail(savedProfile.email);
+      setWorkspaceLoaded(true);
     }
     const savedZone = getSaved<string | null>(timeZoneKey, null);
     const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -262,11 +277,14 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   async function savePersonalDetails() {
     const email = profile.email.trim().toLowerCase();
     const confirmed = confirmEmail.trim().toLowerCase();
+    if (live && !email) return setMessage("Enter an email address.");
     if (email && email !== confirmed) return setMessage("Email addresses do not match.");
     if (password) {
       if (password.length < 8) return setMessage("Password must be at least 8 characters.");
       if (password !== confirmPassword) return setMessage("Passwords do not match.");
       if (!email) return setMessage("Enter and confirm an email address before setting a password.");
+    } else if (live && !profile.hasPassword) {
+      return setMessage("Set a password of at least 8 characters so you can always sign in with your email.");
     }
     if (!live) {
       setProfile((current) => ({ ...current, email, hasPassword: current.hasPassword || Boolean(password) }));
@@ -276,7 +294,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
       return;
     }
     await run(async () => {
-      await workspaceRequest({
+      const result = await workspaceRequest<{ verificationRequired?: boolean; delivered?: boolean; verificationCode?: string }>({
         op: "save-profile",
         email,
         confirmEmail: confirmed,
@@ -288,55 +306,85 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
         country: profile.country,
         marketingEmails: profile.marketingEmails,
       });
+      setFallbackCode(result.verificationCode ?? "");
       await refreshWorkspace();
       setPassword("");
       setConfirmPassword("");
-      setMessage("Account settings and email login saved.");
+      setMessage(
+        result.verificationRequired
+          ? result.delivered
+            ? "Account saved. Enter the 6-digit verification code sent to your email (or click the link in your email)."
+            : "Account saved. Email delivery is not configured yet — use the 6-digit verification code shown above to verify."
+          : "Account settings saved.",
+      );
     });
   }
 
-  function toggleGenre(genre: string) {
-    setProfile((current) => {
-      if (current.genres.includes(genre)) {
-        return { ...current, genres: current.genres.filter((item) => item !== genre) };
-      }
-      if (current.genres.length >= 5) return current;
-      return { ...current, genres: [...current.genres, genre] };
-    });
-  }
-
-  async function saveGenres() {
+  async function resendVerification() {
     if (!live) {
-      setMessage("Genre preferences saved in this browser.");
+      setProfile((current) => ({ ...current, emailVerified: true }));
+      setMessage("Email verified in preview mode.");
       return;
     }
     await run(async () => {
-      await workspaceRequest({ op: "save-profile", genres: profile.genres });
+      const result = await workspaceRequest<{ delivered?: boolean; verificationCode?: string; alreadyVerified?: boolean }>({ op: "send-verification" });
+      if (result.alreadyVerified) {
+        await refreshWorkspace();
+        setMessage("Your email address is already verified.");
+        return;
+      }
+      setFallbackCode(result.verificationCode ?? "");
       await refreshWorkspace();
-      setMessage("Genre preferences saved.");
+      setMessage(
+        result.delivered
+          ? "Verification email sent. Check your inbox for the 6-digit code or verification link."
+          : "Generated a new verification code. Email delivery is not configured yet — use the code shown above.",
+      );
     });
   }
 
-  const rotatedGenres = [...allGenres.slice(genreOffset), ...allGenres.slice(0, genreOffset)];
-  const visibleGenres = genreSearch.trim()
-    ? allGenres.filter((genre) => genre.toLowerCase().includes(genreSearch.trim().toLowerCase()))
-    : [...new Set([...profile.genres, ...rotatedGenres])].slice(0, 15);
+  async function verifyEmailCode() {
+    const code = verificationCodeInput.trim();
+    if (!/^\d{6}$/.test(code)) return setMessage("Enter the 6-digit verification code.");
+    if (!live) {
+      setProfile((current) => ({ ...current, emailVerified: true }));
+      setVerificationCodeInput("");
+      setMessage("Email verified in preview mode.");
+      return;
+    }
+    await run(async () => {
+      await workspaceRequest({ op: "verify-email", code });
+      setVerificationCodeInput("");
+      setFallbackCode("");
+      await refreshWorkspace();
+      setMessage("Email verified! Your Growmusicians Studio account is now unlocked.");
+    });
+  }
+
+  const requiresVerification = live && workspaceLoaded && (!savedEmail || !profile.emailVerified);
+  const activeView: View = requiresVerification ? "Account settings" : view;
+  const displayCode = fallbackCode || profile.pendingVerificationCode || "";
   const countryOptions = countries.includes(profile.country) || !profile.country ? countries : [profile.country, ...countries];
 
   return <div className="workspace">
     <aside className="sidebar">
       <div className="brand"><div className="brand-icon"><AudioLines size={22} /></div><span>grow<span>musicians</span><small>STUDIO</small></span></div>
       <div className="nav-label">WORKSPACE</div>
-      <nav aria-label="Workspace">{nav.map(({ name, icon: Icon }) => <button type="button" key={name} className={name === view ? "nav-item active" : "nav-item"} aria-current={name === view ? "page" : undefined} onClick={() => { setView(name); setMessage(""); if (live) void run(refreshWorkspace); }}><Icon size={17} /> <span>{name}</span>{name === view && <ChevronRight size={14} className="nav-arrow" />}</button>)}</nav>
-      <button type="button" className="sidebar-bottom" onClick={() => { setView("Account settings"); setMessage(""); if (live) void run(refreshWorkspace); }}><span className="profile"><Headphones size={17} /></span><div>{profile.firstName || profile.email || "Personal workspace"}<small>{profile.hasPassword ? "Email login active" : "SoundCloud scheduler"}</small></div></button>
+      <nav aria-label="Workspace">{nav.map(({ name, icon: Icon }) => {
+        const locked = requiresVerification && name !== "Account settings";
+        return <button type="button" key={name} disabled={locked} title={locked ? "Add and verify your email first" : undefined} className={name === activeView ? "nav-item active" : "nav-item"} aria-current={name === activeView ? "page" : undefined} onClick={() => { if (locked) return; setView(name); setMessage(""); if (live) void run(refreshWorkspace); }}><Icon size={17} /> <span>{name}</span>{name === activeView && <ChevronRight size={14} className="nav-arrow" />}</button>;
+      })}</nav>
+      <button type="button" className="sidebar-bottom" onClick={() => { setView("Account settings"); setMessage(""); if (live) void run(refreshWorkspace); }}><span className="profile"><Headphones size={17} /></span><div>{profile.firstName || savedEmail || "Personal workspace"}<small>{live ? (profile.emailVerified ? "Verified account" : savedEmail ? "Verification pending" : "Add & verify email") : "Preview workspace"}</small></div></button>
     </aside>
 
     <div className="main">
-      <header className="topbar"><span>Workspace <ChevronRight size={14} /> <strong>{view}</strong></span>{live ? <a href="/api/auth/signout" className="mode button">Sign out</a> : <span className="mode"><i /> Preview mode</span>}</header>
+      <header className="topbar"><span>Workspace <ChevronRight size={14} /> <strong>{activeView}</strong></span>{live ? <a href="/api/auth/signout" className="mode button">Sign out</a> : <span className="mode"><i /> Preview mode</span>}</header>
       <main className="content">
-        <div className="heading"><div><h1>{view === "Create schedule" ? "Create a schedule" : view}</h1><p>{view === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: `See planned actions in ${timeZone}.`, "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow.", "Account settings": "Edit your personal details, email login credentials, and genre preferences." }[view]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
+        <div className="heading"><div><h1>{activeView === "Create schedule" ? "Create a schedule" : activeView}</h1><p>{activeView === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: `See planned actions in ${timeZone}.`, "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? "Connect and refresh your SoundCloud channels." : "Sample accounts for previewing the scheduling workflow.", "Account settings": "Edit your personal details and email login credentials." }[activeView]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
 
-        {view === "Create schedule" && <>
+        {live && !workspaceLoaded && <section className="panel standalone"><p>Loading workspace...</p></section>}
+
+        {(!live || workspaceLoaded) && activeView === "Create schedule" && <>
           <ol className="stepper">{steps.map(({ name, detail, icon: Icon }, index) => <li key={name}><button type="button" className={index === step ? "current" : ""} disabled={index > step} aria-current={index === step ? "step" : undefined} onClick={() => { setStep(index); setMessage(""); }}><span className="step-icon">{index < step ? <Check size={18} /> : <Icon size={18} />}</span><span><strong>{name}</strong><small>{detail}</small></span></button></li>)}</ol>
           <div className="schedule-layout"><section className="panel wizard">
             <div className="panel-body">
@@ -389,20 +437,41 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
           </aside></div>
         </>}
 
-        {view === "Calendar" && <section className="panel standalone"><div className="calendar-zone"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /></div><Calendar actions={actions} timeZone={timeZone} /></section>}
-        {view === "Action log" && <section className="panel standalone"><div className="section-title"><h2>Schedule proof</h2><div className="log-controls"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /><Button className="secondary" disabled={!actions.length} onClick={exportCsv}><ArrowDownToLine size={16} /> Export CSV</Button></div></div>
+        {(!live || workspaceLoaded) && activeView === "Calendar" && <section className="panel standalone"><div className="calendar-zone"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /></div><Calendar actions={actions} timeZone={timeZone} /></section>}
+        {(!live || workspaceLoaded) && activeView === "Action log" && <section className="panel standalone"><div className="section-title"><h2>Schedule proof</h2><div className="log-controls"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /><Button className="secondary" disabled={!actions.length} onClick={exportCsv}><ArrowDownToLine size={16} /> Export CSV</Button></div></div>
           {message && <p className="feedback" role="status">{message}</p>}
           <ActionTable actions={actions} timeZone={timeZone} onCancel={cancel} busy={busy} />
         </section>}
-        {view === "Accounts" && <section className="panel standalone"><div className="section-title"><h2>{live ? "Connected accounts" : "Preview accounts"}</h2><div className="account-controls"><Button className="secondary" disabled={busy || !available.length} onClick={syncAllAccounts}><RefreshCw size={15} /> Sync accounts</Button>{live && <a className="button primary" href="/auth/soundcloud/connect"><Plus size={16} /> Connect SoundCloud</a>}</div></div>{message && <p className="feedback" role="status">{message}</p>}{!available.length && <p>Connect an account to import tracks and schedule reposts.</p>}<div className="account-list">{available.map((account) => <div key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers · Active</small></span>{live ? <div className="account-controls"><Button className="secondary" disabled={busy} onClick={() => manageAccount("refresh", account.id)}><RefreshCw size={14} /> Sync</Button><Button className="secondary" disabled={busy} onClick={() => manageAccount("disconnect", account.id)}>Disconnect</Button></div> : <span className="pill">Sample</span>}</div>)}</div></section>}
-        {view === "Account settings" && <div className="settings-stack">
+        {(!live || workspaceLoaded) && activeView === "Accounts" && <section className="panel standalone"><div className="section-title"><h2>{live ? "Connected accounts" : "Preview accounts"}</h2><div className="account-controls"><Button className="secondary" disabled={busy || !available.length} onClick={syncAllAccounts}><RefreshCw size={15} /> Sync accounts</Button>{live && <a className="button primary" href="/auth/soundcloud/connect"><Plus size={16} /> Connect SoundCloud</a>}</div></div>{message && <p className="feedback" role="status">{message}</p>}{!available.length && <p>Connect an account to import tracks and schedule reposts.</p>}<div className="account-list">{available.map((account) => <div key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers · Active</small></span>{live ? <div className="account-controls"><Button className="secondary" disabled={busy} onClick={() => manageAccount("refresh", account.id)}><RefreshCw size={14} /> Sync</Button><Button className="secondary" disabled={busy} onClick={() => manageAccount("disconnect", account.id)}>Disconnect</Button></div> : <span className="pill">Sample</span>}</div>)}</div></section>}
+        {(!live || workspaceLoaded) && activeView === "Account settings" && <div className="settings-stack">
+          {message && <p className="feedback" role="status">{message}</p>}
+          {live && !profile.emailVerified && <section className="panel standalone verification-banner" role="alert">
+            <div className="settings-header">
+              <div>
+                <h2>{savedEmail ? "Verify your email address to unlock Studio" : "Complete your account setup"}</h2>
+                <p>{savedEmail ? `Enter the 6-digit code sent to ${savedEmail} (or open the verification link in your email) before using the platform.` : "Add and verify your email address and password below before using Growmusicians Studio."}</p>
+              </div>
+              <span className="pill">{savedEmail ? "Verification required" : "Setup required"}</span>
+            </div>
+            {savedEmail && <div className="verification-box">
+              {displayCode && <p className="verification-code-notice">Verification code (email delivery not configured): <strong>{displayCode}</strong></p>}
+              <div className="verification-row">
+                <label>6-digit verification code<input type="text" inputMode="numeric" pattern="\d{6}" maxLength={6} placeholder="123456" value={verificationCodeInput} onChange={(event) => setVerificationCodeInput(event.target.value)} /></label>
+                <div className="account-controls">
+                  <Button className="primary" disabled={busy} onClick={verifyEmailCode}>Verify email</Button>
+                  <Button className="secondary" disabled={busy} onClick={resendVerification}>Resend verification email</Button>
+                </div>
+              </div>
+            </div>}
+          </section>}
+
           <section className="panel standalone">
             <div className="settings-header">
               <div>
                 <h2>Personal details &amp; Email login</h2>
-                <p>Save an email and password so you can sign in even if a SoundCloud account is disconnected or removed.</p>
+                <p>Save and verify your email and password so you can always access your account even if a SoundCloud account is disconnected or removed.</p>
               </div>
-              <span className="pill">{profile.hasPassword ? "Email login enabled" : "Set email & password for backup login"}</span>
+              <span className="pill">{profile.emailVerified ? "Email verified" : savedEmail ? "Pending verification" : "Email required"}</span>
             </div>
             <div className="form-grid">
               <label>Email address<input type="email" maxLength={200} placeholder="you@example.com" value={profile.email} onChange={(event) => setProfile({ ...profile, email: event.target.value })} /></label>
@@ -415,28 +484,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
               <label>Confirm password<input type="password" minLength={8} maxLength={200} placeholder="Re-enter password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" /></label>
             </div>
             <label className="settings-check"><input type="checkbox" checked={profile.marketingEmails} onChange={(event) => setProfile({ ...profile, marketingEmails: event.target.checked })} /> Receive marketing emails and important account updates</label>
-            {message && <p className="feedback" role="status">{message}</p>}
-            <div className="settings-footer"><Button className="primary" disabled={busy} onClick={savePersonalDetails}>Save</Button></div>
-          </section>
-
-          <section className="panel standalone">
-            <div className="settings-header">
-              <div>
-                <h2>Preferences</h2>
-                <p>Genre preferences (up to 5) — {profile.genres.length} / 5 selected.</p>
-              </div>
-              <Button className="text-button" onClick={() => setGenreOffset((current) => (current + 5) % allGenres.length)}>Refresh suggestions</Button>
-            </div>
-            <div className="genre-box">
-              <div className="genre-chips">
-                {visibleGenres.map((genre) => {
-                  const selected = profile.genres.includes(genre);
-                  return <button type="button" key={genre} className={selected ? "genre-chip selected" : "genre-chip"} disabled={!selected && profile.genres.length >= 5} onClick={() => toggleGenre(genre)}>{genre}</button>;
-                })}
-              </div>
-              <input className="genre-search" type="search" maxLength={60} placeholder="Select from above, or start typing to search" value={genreSearch} onChange={(event) => setGenreSearch(event.target.value)} />
-            </div>
-            <div className="settings-footer"><Button className="primary" disabled={busy} onClick={saveGenres}>Save preferences</Button></div>
+            <div className="settings-footer"><Button className="primary" disabled={busy} onClick={savePersonalDetails}>{live && !profile.emailVerified ? "Save & send verification email" : "Save"}</Button></div>
           </section>
         </div>}
         <div className="footer-note"><AudioLines size={15} /> Growmusicians Studio</div>

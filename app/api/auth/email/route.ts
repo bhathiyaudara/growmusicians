@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { signInWithSoundCloud } from "../../../../auth";
 import { db, ensureUserSchema } from "../../../../lib/db";
+import { generateVerificationCode, sendVerificationEmail } from "../../../../lib/email";
 import { hashPassword, verifyPassword } from "../../../../lib/password";
 import { setting } from "../../../../lib/soundcloud";
 
@@ -44,6 +45,7 @@ export async function POST(request: Request) {
     const existing = await db.user.findUnique({ where: { email }, select: { id: true } });
     if (existing) return fail("An account with this email already exists. Sign in instead.", 409);
     const id = `user:${randomBytes(12).toString("base64url")}`;
+    const { code, expiresAt } = generateVerificationCode();
     const user = await db.user.create({
       data: {
         id,
@@ -52,8 +54,12 @@ export async function POST(request: Request) {
         firstName: payload.firstName || null,
         lastName: payload.lastName || null,
         country: "Sri Lanka",
+        emailVerified: false,
+        verificationCode: code,
+        verificationExpiresAt: expiresAt,
       },
     });
+    await sendVerificationEmail({ to: email, code, origin: new URL(setting("AUTH_URL")).origin });
     await signInWithSoundCloud(user.id, user.firstName || user.email || "User");
     return Response.json({ ok: true });
   } catch {

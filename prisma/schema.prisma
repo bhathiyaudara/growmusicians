@@ -15,8 +15,10 @@ model User {
   lastName        String?
   address         String?
   country         String?
-  marketingEmails Boolean  @default(false)
-  genres          String[] @default([])
+  marketingEmails       Boolean   @default(false)
+  emailVerified         Boolean   @default(false)
+  verificationCode      String?
+  verificationExpiresAt DateTime?
   accounts        ConnectedSoundCloudAccount[]
   templates       AutoTemplate[]
 }

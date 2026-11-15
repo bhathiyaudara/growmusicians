@@ -16,7 +16,9 @@ export async function ensureUserSchema() {
           ADD COLUMN IF NOT EXISTS "address" TEXT,
           ADD COLUMN IF NOT EXISTS "country" TEXT,
           ADD COLUMN IF NOT EXISTS "marketingEmails" BOOLEAN NOT NULL DEFAULT false,
-          ADD COLUMN IF NOT EXISTS "genres" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[]
+          ADD COLUMN IF NOT EXISTS "emailVerified" BOOLEAN NOT NULL DEFAULT false,
+          ADD COLUMN IF NOT EXISTS "verificationCode" TEXT,
+          ADD COLUMN IF NOT EXISTS "verificationExpiresAt" TIMESTAMP(3)
       `);
       await db.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "User_email_key" ON "User"("email")`);
     })().catch((error) => {
