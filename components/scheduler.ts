@@ -3,6 +3,23 @@ import { DateTime, IANAZone } from "luxon";
 export const ZONE = "Asia/Colombo";
 export type Track = { url: string; title: string; urn?: string; artwork?: string | null; artist?: string; artistUrn?: string; duration?: number };
 export type Account = { id?: string; name: string; initials: string; followers: number; color: string; avatar?: string | null; updatedAt?: string };
+export type Engagement = {
+  repost: boolean;
+  like: boolean;
+  follow: boolean;
+  comment: boolean;
+  removeDuplicates: boolean;
+  sharedComment: string;
+  accountComments: Record<string, string>;
+};
+export type TrackScheduleSettings = {
+  start?: string;
+  startOffset?: number;
+  accountGap?: number;
+  removeAfter?: number;
+  accounts?: string[];
+  engagement?: Engagement;
+};
 export type Timing = {
   start: string;
   timeZone?: string;
@@ -10,21 +27,14 @@ export type Timing = {
   accountGap: number;
   trackGap: number;
   removeAfter: number;
-  engagement?: {
-    repost: boolean;
-    like: boolean;
-    follow: boolean;
-    comment: boolean;
-    removeDuplicates: boolean;
-    sharedComment: string;
-    accountComments: Record<string, string>;
-  };
+  engagement?: Engagement;
+  trackSettings?: Record<string, TrackScheduleSettings>;
 };
-export const defaultEngagement: NonNullable<Timing["engagement"]> = {
+export const defaultEngagement: Engagement = {
   repost: true, like: false, follow: false, comment: false,
   removeDuplicates: true, sharedComment: "", accountComments: {},
 };
-export type Action = { id: string; track: string; url: string; account: string; at: string; kind: "Repost" | "Unrepost" | "Like" | "Comment" | "Follow"; accountId?: string; trackUrn?: string; targetUrn?: string; comment?: string | null; status: "Planned" | "Cancelled" | "Running" | "Completed" | "Skipped" | "Failed"; error?: string | null; executedAt?: string | null; dueAt?: string };
+export type Action = { id: string; track: string; url: string; account: string; at: string; kind: "Repost" | "Unrepost" | "Like" | "Comment" | "Follow"; accountId?: string; trackUrn?: string; targetUrn?: string; comment?: string | null; removeDuplicates?: boolean; removeAfter?: number; status: "Planned" | "Cancelled" | "Running" | "Completed" | "Skipped" | "Failed"; error?: string | null; executedAt?: string | null; dueAt?: string };
 
 export const accounts: Account[] = [
   { name: "Triple B", initials: "TB", followers: 6700, color: "violet" },
@@ -84,42 +94,156 @@ export function resolveScheduleStart(timing: Pick<Timing, "start" | "timeZone" |
   return timing.startOffset === undefined ? options[0] : options.find((option) => option.offset === timing.startOffset);
 }
 
-export function planSchedule(tracks: Track[], targets: Account[], timing: Timing): Action[] {
-  const resolved = resolveScheduleStart(timing);
-  if (!resolved || timing.accountGap < 1 || timing.trackGap < 1 || ![timing.accountGap, timing.trackGap, timing.removeAfter].every((value) => Number.isInteger(value) && value >= 0 && value <= 10080)) return [];
+export function getTrackKey(track: Pick<Track, "urn" | "url">): string {
+  return track.urn ?? track.url;
+}
+
+export function getEffectiveTrackSettings(
+  track: Pick<Track, "urn" | "url">,
+  timing: Timing,
+  defaultAccounts: string[],
+) {
+  const override = (track.urn ? timing.trackSettings?.[track.urn] : undefined) ?? timing.trackSettings?.[track.url];
+  const baseEngagement = timing.engagement ?? defaultEngagement;
+  const engagement: Engagement = override?.engagement
+    ? {
+        ...defaultEngagement,
+        ...override.engagement,
+        accountComments: { ...override.engagement.accountComments },
+      }
+    : {
+        ...defaultEngagement,
+        ...baseEngagement,
+        accountComments: { ...baseEngagement.accountComments },
+      };
+  return {
+    custom: Boolean(override),
+    start: override?.start ?? "",
+    startOffset: override?.start ? override.startOffset : undefined,
+    accountGap: override?.accountGap ?? timing.accountGap,
+    removeAfter: override?.removeAfter ?? timing.removeAfter,
+    accounts: override?.accounts ? [...override.accounts] : [...defaultAccounts],
+    engagement,
+  };
+}
+
+export function planSchedule(
+  tracks: Track[],
+  targets: Account[],
+  timing: Timing,
+  allAccounts: Account[] = targets,
+): Action[] {
+  if (!Number.isInteger(timing.trackGap) || timing.trackGap < 1 || timing.trackGap > 10080) return [];
+  const defaultAccountKeys = targets.map((account) => account.id ?? account.name);
+  const allByKey = new Map(allAccounts.map((account) => [account.id ?? account.name, account]));
+  const needsGlobalStart = tracks.some((track) => !getEffectiveTrackSettings(track, timing, defaultAccountKeys).start);
+  const resolvedGlobal = resolveScheduleStart(timing);
+  if (needsGlobalStart && !resolvedGlobal) return [];
+
   const now = Date.now();
-  const start = resolved.toMillis() <= now && resolved.toMillis() >= now - 15 * 60_000
-    ? DateTime.fromMillis(now, { zone: resolved.zone }).startOf("second")
-    : resolved;
-  const options = timing.engagement ?? defaultEngagement;
-  const batchGap = timing.accountGap * Math.max(0, targets.length - 1) + timing.trackGap;
+  const clampStart = (dt: DateTime) =>
+    dt.toMillis() <= now && dt.toMillis() >= now - 15 * 60_000
+      ? DateTime.fromMillis(now, { zone: dt.zone }).startOf("second")
+      : dt;
+
+  let nextBatchStart = resolvedGlobal ? clampStart(resolvedGlobal) : undefined;
   const followed = new Set<string>();
-  return tracks.flatMap((track, trackIndex) => targets.flatMap((account, accountIndex): Action[] => {
-    const at = start.plus({ minutes: trackIndex * batchGap + accountIndex * timing.accountGap });
-    const pair = `${trackIndex}-${accountIndex}`;
-    const trackKey = track.urn ?? track.url;
-    const accountId = account.id ?? account.name;
-    const common = { track: track.title, url: track.url, account: account.name, accountId, trackUrn: trackKey, at: at.toUTC().toISO()!, status: "Planned" } as const;
-    const actions: Action[] = [];
-    if (options.repost) {
-      actions.push({ ...common, id: `${pair}-repost`, kind: "Repost" });
-      if (timing.removeAfter) actions.push({ ...common, id: `${pair}-unrepost`, at: at.plus({ hours: timing.removeAfter }).toUTC().toISO()!, kind: "Unrepost" });
+  const planned: Action[] = [];
+
+  for (let trackIndex = 0; trackIndex < tracks.length; trackIndex += 1) {
+    const track = tracks[trackIndex];
+    const eff = getEffectiveTrackSettings(track, timing, defaultAccountKeys);
+    if (
+      !Number.isInteger(eff.accountGap) ||
+      eff.accountGap < 1 ||
+      eff.accountGap > 10080 ||
+      !Number.isInteger(eff.removeAfter) ||
+      eff.removeAfter < 0 ||
+      eff.removeAfter > 10080
+    ) {
+      return [];
     }
-    if (options.like) actions.push({ ...common, id: `${pair}-like`, kind: "Like" });
-    const comment = options.accountComments[accountId]?.trim() || options.sharedComment.trim();
-    if (options.comment && comment) actions.push({ ...common, id: `${pair}-comment`, kind: "Comment", comment });
-    if (options.follow && (track.artistUrn || !track.urn)) {
-      const trackUrl = new URL(track.url);
-      const uploader = trackUrl.pathname.split("/")[1];
-      const url = new URL(`/${uploader}`, trackUrl).href;
-      const followKey = JSON.stringify([accountId, track.artistUrn ?? url]);
-      if (!followed.has(followKey)) {
-        followed.add(followKey);
-        actions.push({ ...common, track: track.artist ?? uploader, url, targetUrn: track.artistUrn, id: `${pair}-follow`, kind: "Follow" });
+
+    let trackStart: DateTime | undefined;
+    if (eff.start) {
+      const resolvedTrack = resolveScheduleStart({
+        start: eff.start,
+        timeZone: timing.timeZone,
+        startOffset: eff.startOffset,
+      });
+      if (!resolvedTrack) return [];
+      trackStart = clampStart(resolvedTrack);
+    } else {
+      trackStart = nextBatchStart;
+    }
+    if (!trackStart) return [];
+
+    const trackTargets = eff.accounts.flatMap((key) => allByKey.get(key) ?? []);
+    nextBatchStart = trackStart.plus({
+      minutes: eff.accountGap * Math.max(0, trackTargets.length - 1) + timing.trackGap,
+    });
+
+    const options = eff.engagement;
+    const trackKey = getTrackKey(track);
+    for (let accountIndex = 0; accountIndex < trackTargets.length; accountIndex += 1) {
+      const account = trackTargets[accountIndex];
+      const at = trackStart.plus({ minutes: accountIndex * eff.accountGap });
+      const pair = `${trackIndex}-${accountIndex}`;
+      const accountId = account.id ?? account.name;
+      const common = {
+        track: track.title,
+        url: track.url,
+        account: account.name,
+        accountId,
+        trackUrn: trackKey,
+        at: at.toUTC().toISO()!,
+        status: "Planned",
+      } as const;
+
+      if (options.repost) {
+        planned.push({
+          ...common,
+          id: `${pair}-repost`,
+          kind: "Repost",
+          removeDuplicates: options.removeDuplicates,
+          removeAfter: eff.removeAfter,
+        });
+        if (eff.removeAfter) {
+          planned.push({
+            ...common,
+            id: `${pair}-unrepost`,
+            at: at.plus({ hours: eff.removeAfter }).toUTC().toISO()!,
+            kind: "Unrepost",
+            removeDuplicates: options.removeDuplicates,
+          });
+        }
+      }
+      if (options.like) planned.push({ ...common, id: `${pair}-like`, kind: "Like" });
+      const comment = options.accountComments[accountId]?.trim() || options.sharedComment.trim();
+      if (options.comment && comment) {
+        planned.push({ ...common, id: `${pair}-comment`, kind: "Comment", comment });
+      }
+      if (options.follow && (track.artistUrn || !track.urn)) {
+        const trackUrl = new URL(track.url);
+        const uploader = trackUrl.pathname.split("/")[1];
+        const url = new URL(`/${uploader}`, trackUrl).href;
+        const followKey = JSON.stringify([accountId, track.artistUrn ?? url]);
+        if (!followed.has(followKey)) {
+          followed.add(followKey);
+          planned.push({
+            ...common,
+            track: track.artist ?? uploader,
+            url,
+            targetUrn: track.artistUrn,
+            id: `${pair}-follow`,
+            kind: "Follow",
+          });
+        }
       }
     }
-    return actions;
-  })).sort((a, b) => a.at.localeCompare(b.at));
+  }
+
+  return planned.sort((a, b) => a.at.localeCompare(b.at));
 }
 
 type RepostKey = { accountId?: string; trackUrn?: string };
@@ -127,10 +251,19 @@ type RepostKey = { accountId?: string; trackUrn?: string };
 export function applyRepostHistory(plan: Action[], previous: RepostKey[]): Action[] {
   const key = ({ accountId, trackUrn }: RepostKey) => JSON.stringify([accountId, trackUrn]);
   const completed = new Set(previous.map(key));
+  const skippedPairs = new Set(
+    plan
+      .filter((action) => action.kind === "Repost" && action.removeDuplicates !== false && completed.has(key(action)))
+      .map(key),
+  );
   return plan.flatMap<Action>((action) => {
-    if (!completed.has(key(action))) return [action];
-    if (action.kind === "Repost") return [{ ...action, status: "Skipped", error: "This account reposted the track in a previous schedule." }];
-    if (action.kind === "Unrepost") return [];
+    const pairKey = key(action);
+    if (action.kind === "Repost" && action.removeDuplicates !== false && completed.has(pairKey)) {
+      return [{ ...action, status: "Skipped", error: "This account reposted the track in a previous schedule." }];
+    }
+    if (action.kind === "Unrepost" && skippedPairs.has(pairKey)) {
+      return [];
+    }
     return [action];
   });
 }

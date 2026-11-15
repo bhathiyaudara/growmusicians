@@ -6,7 +6,7 @@ import { hashPassword } from "../../../lib/password";
 import { start as startWorkflow } from "workflow/api";
 import { runScheduledActions } from "../../../workflows/scheduled-actions";
 import { accessFor, profileSchema, resolveTrack, searchTracks, setting, soundCloud, SoundCloudError } from "../../../lib/soundcloud";
-import { applyRepostHistory, isTimeZone, normalizeTrackLink, parseTrack, planSchedule, resolveScheduleStart } from "../../../components/scheduler";
+import { applyRepostHistory, getEffectiveTrackSettings, isTimeZone, normalizeTrackLink, parseTrack, planSchedule, resolveScheduleStart } from "../../../components/scheduler";
 
 export const maxDuration = 60;
 
@@ -18,12 +18,20 @@ const engagement = z.object({
   removeDuplicates: z.boolean(), sharedComment: z.string().trim().max(1000),
   accountComments: z.record(z.string(), z.string().trim().max(1000)),
 });
+const trackScheduleSettings = z.object({
+  start: z.string().max(20).optional(),
+  startOffset: z.number().int().min(-840).max(840).optional(),
+  accountGap: z.number().int().min(1).max(10080).optional(),
+  removeAfter: z.literal([0, 12, 24, 48, 168]).optional(),
+  accounts: z.array(z.string()).min(1).max(200).optional(),
+  engagement: engagement.optional(),
+});
 const artistUrn = z.string().regex(/^soundcloud:users:\d+$/);
 const trackUrn = z.string().regex(/^soundcloud:tracks:\d+$/);
 const userInput = z.discriminatedUnion("op", [
   z.object({ op: z.literal("search-tracks"), query: z.string().trim().min(3).max(160) }),
   z.object({ op: z.literal("import"), urls: z.array(z.string().max(500)).min(1).max(15) }),
-  z.object({ op: z.literal("schedule"), tracks: z.array(z.object({ url: z.string().max(500), title: z.string().min(1).max(500), urn: trackUrn, artist: z.string().max(200).optional(), artistUrn: artistUrn.optional() })).min(1).max(15), accounts: z.array(z.string()).min(1).max(200), timing: templateSettings.extend({ start: z.string().max(20), timeZone: z.string().max(100).refine(isTimeZone).optional(), startOffset: z.number().int().min(-840).max(840).optional(), engagement: engagement.optional() }) }),
+  z.object({ op: z.literal("schedule"), tracks: z.array(z.object({ url: z.string().max(500), title: z.string().min(1).max(500), urn: trackUrn, artist: z.string().max(200).optional(), artistUrn: artistUrn.optional() })).min(1).max(15), accounts: z.array(z.string()).min(1).max(200), timing: templateSettings.extend({ start: z.string().max(20), timeZone: z.string().max(100).refine(isTimeZone).optional(), startOffset: z.number().int().min(-840).max(840).optional(), engagement: engagement.optional(), trackSettings: z.record(z.string().max(500), trackScheduleSettings).optional() }) }),
   z.object({ op: z.literal("cancel"), id: z.string() }),
   z.object({ op: z.literal("refresh"), id: z.string() }),
   z.object({ op: z.literal("sync-accounts") }),
@@ -141,25 +149,54 @@ export async function POST(request: Request) {
         return Response.json({ tracks });
       }
       case "schedule": {
-        const ids = [...new Set(payload.accounts)];
-        const found = await db.connectedSoundCloudAccount.findMany({ where: isAdmin ? { id: { in: ids }, access: { not: null } } : { ownerId, id: { in: ids }, access: { not: null } } });
-        const byId = new Map(found.map((account) => [account.id, account]));
-        const accounts = ids.flatMap((id) => byId.get(id) ?? []);
-        if (accounts.length !== ids.length) return fail("One or more accounts are unavailable.");
+        const defaultIds = [...new Set(payload.accounts)];
         const tracks = [...new Map(payload.tracks.map((track) => [track.urn, track])).values()];
         if (tracks.some((track) => !parseTrack(track.url))) return fail("Import valid tracks first.");
-        const options = payload.timing.engagement;
-        if (options?.comment && accounts.some(({ id }) => !options.accountComments[id] && !options.sharedComment)) return fail("Enter a comment for each selected account or supply a shared comment.");
-        if (options?.follow && tracks.some((track) => !track.artistUrn)) return fail("Re-import tracks whose uploader could not be identified before scheduling follows.");
-        const start = resolveScheduleStart(payload.timing);
-        if (!start) return fail("Choose a valid start time in the selected time zone.");
-        if (start.toMillis() < Date.now() - 15 * 60_000) return fail("Choose the current time or a future start time.");
-        const plan = planSchedule(tracks, accounts.map(({ id, name, followers }) => ({ id, name, followers, initials: "", color: "" })), payload.timing);
+        const effectiveTracks = tracks.map((track) => ({
+          track,
+          eff: getEffectiveTrackSettings(track, payload.timing, defaultIds),
+        }));
+        const allIds = [...new Set([...defaultIds, ...effectiveTracks.flatMap(({ eff }) => eff.accounts)])];
+        const found = await db.connectedSoundCloudAccount.findMany({ where: isAdmin ? { id: { in: allIds }, access: { not: null } } : { ownerId, id: { in: allIds }, access: { not: null } } });
+        const byId = new Map(found.map((account) => [account.id, account]));
+        if (found.length !== allIds.length) return fail("One or more accounts are unavailable.");
+
+        if (effectiveTracks.some(({ eff }) => !eff.start)) {
+          const start = resolveScheduleStart(payload.timing);
+          if (!start) return fail("Choose a valid start time in the selected time zone.");
+          if (start.toMillis() < Date.now() - 15 * 60_000) return fail("Choose the current time or a future start time.");
+        }
+
+        for (const { track, eff } of effectiveTracks) {
+          if (!eff.accounts.length) return fail(`Select at least one account for "${track.title}".`);
+          if (![eff.engagement.repost, eff.engagement.like, eff.engagement.comment, eff.engagement.follow].some(Boolean)) {
+            return fail(`Select at least one action for "${track.title}".`);
+          }
+          if (eff.engagement.comment && eff.accounts.some((id) => !eff.engagement.accountComments[id] && !eff.engagement.sharedComment)) {
+            return fail(`Enter a comment for each selected account or supply a shared comment for "${track.title}".`);
+          }
+          if (eff.engagement.follow && !track.artistUrn) {
+            return fail(`Re-import "${track.title}" whose uploader could not be identified before scheduling follows.`);
+          }
+          if (eff.start) {
+            const trackStart = resolveScheduleStart({ start: eff.start, timeZone: payload.timing.timeZone, startOffset: eff.startOffset });
+            if (!trackStart) return fail(`Choose a valid start time for "${track.title}" in the selected time zone.`);
+            if (trackStart.toMillis() < Date.now() - 15 * 60_000) return fail(`Choose the current time or a future start time for "${track.title}".`);
+          }
+        }
+
+        const toAccountShape = (id: string) => {
+          const account = byId.get(id)!;
+          return { id: account.id, name: account.name, followers: account.followers, initials: "", color: "" };
+        };
+        const defaultAccounts = defaultIds.map(toAccountShape);
+        const allAccounts = allIds.map(toAccountShape);
+        const plan = planSchedule(tracks, defaultAccounts, payload.timing, allAccounts);
         if (!plan.length) return fail("Select at least one action and a valid start time.");
-        const removeDuplicates = Boolean(options?.removeDuplicates);
+        const checkDuplicates = effectiveTracks.some(({ eff }) => eff.engagement.repost && eff.engagement.removeDuplicates);
         const result = await db.$transaction(async (tx) => {
-          const history = removeDuplicates && options?.repost ? await tx.scheduledAction.findMany({
-            where: { accountId: { in: ids }, trackUrn: { in: tracks.map(({ urn }) => urn) }, kind: "Repost", status: "Completed" },
+          const history = checkDuplicates ? await tx.scheduledAction.findMany({
+            where: { accountId: { in: allIds }, trackUrn: { in: tracks.map(({ urn }) => urn) }, kind: "Repost", status: "Completed" },
             select: { accountId: true, trackUrn: true },
             distinct: ["accountId", "trackUrn"],
           }) : [];
@@ -167,12 +204,12 @@ export async function POST(request: Request) {
             accountId: action.accountId!, trackUrn: action.trackUrn!, track: action.track, url: action.url,
             kind: action.kind, at: action.at, dueAt: action.at, status: action.status, error: action.error,
             targetUrn: action.targetUrn, comment: action.comment,
-            removeDuplicates: action.kind === "Repost" && removeDuplicates,
-            removeAfter: action.kind === "Repost" ? payload.timing.removeAfter : null,
+            removeDuplicates: action.kind === "Repost" && Boolean(action.removeDuplicates),
+            removeAfter: action.kind === "Repost" ? (action.removeAfter ?? payload.timing.removeAfter) : null,
           }));
           const created = await tx.scheduledAction.createManyAndReturn({ data: [...batch].reverse(), skipDuplicates: true });
           const removals = created.filter(({ kind, status, removeAfter }) => kind === "Repost" && status === "Planned" && removeAfter).map((repost) => {
-            const at = new Date(repost.at.getTime() + payload.timing.removeAfter * 3600000);
+            const at = new Date(repost.at.getTime() + (repost.removeAfter ?? payload.timing.removeAfter) * 3600000);
             return { parentId: repost.id, accountId: repost.accountId, trackUrn: repost.trackUrn, track: repost.track, url: repost.url, kind: "Unrepost" as const, at, dueAt: at };
           });
           const children = removals.length ? await tx.scheduledAction.createManyAndReturn({ data: removals, skipDuplicates: true }) : [];
