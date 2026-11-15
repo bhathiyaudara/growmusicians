@@ -132,44 +132,22 @@ export function getEffectiveTrackSettings(
   };
 }
 
-function pickEvenly(pool: string[], count: number, seed: number): string[] {
-  if (count <= 0 || !pool.length) return [];
-  if (count >= pool.length) return [...pool];
-  const chosen = new Set<string>();
-  const result: string[] = [];
-  for (let i = 0; i < count; i += 1) {
-    let idx = Math.floor(((i * pool.length) / count + seed) % pool.length);
-    while (chosen.has(pool[idx])) {
-      idx = (idx + 1) % pool.length;
-    }
-    chosen.add(pool[idx]);
-    result.push(pool[idx]);
-  }
-  return result;
-}
-
-function pickAccountsForAction(
+/**
+ * Rotate the account pool and place prioritized (unfollowed) accounts first so all
+ * overlapping actions on a track are performed by the same accounts whenever possible.
+ */
+function buildOrderedTrackPool(
   trackTargets: Account[],
-  limit: number | null | undefined,
-  seed: number,
+  offset: number,
   prioritizedKeys?: Set<string>,
-): Set<string> {
-  const keys = trackTargets.map((account) => account.id ?? account.name);
-  if (limit === null || limit === undefined || limit >= keys.length) {
-    return new Set(keys);
-  }
-  if (limit <= 0 || !keys.length) return new Set();
-
-  if (!prioritizedKeys?.size) {
-    return new Set(pickEvenly(keys, limit, seed));
-  }
-
-  const priorityPool = keys.filter((key) => prioritizedKeys.has(key));
-  const fallbackPool = keys.filter((key) => !prioritizedKeys.has(key));
-  const fromPriority = pickEvenly(priorityPool, Math.min(limit, priorityPool.length), seed);
-  const remaining = limit - fromPriority.length;
-  const fromFallback = remaining > 0 ? pickEvenly(fallbackPool, remaining, seed) : [];
-  return new Set([...fromPriority, ...fromFallback]);
+): Account[] {
+  if (!trackTargets.length) return [];
+  const startIndex = ((offset % trackTargets.length) + trackTargets.length) % trackTargets.length;
+  const rotated = [...trackTargets.slice(startIndex), ...trackTargets.slice(0, startIndex)];
+  if (!prioritizedKeys?.size) return rotated;
+  const priority = rotated.filter((account) => prioritizedKeys.has(account.id ?? account.name));
+  const fallback = rotated.filter((account) => !prioritizedKeys.has(account.id ?? account.name));
+  return [...priority, ...fallback];
 }
 
 export function planSchedule(
@@ -192,6 +170,7 @@ export function planSchedule(
       : dt;
 
   let nextBatchStart = resolvedGlobal ? clampStart(resolvedGlobal) : undefined;
+  let poolOffset = 0;
   const followed = new Set<string>();
   const planned: Action[] = [];
 
@@ -246,22 +225,23 @@ export function planSchedule(
         )
       : undefined;
 
-    const repostAccounts = options.repost ? pickAccountsForAction(trackTargets, options.repostLimit, trackIndex) : new Set<string>();
-    const likeAccounts = options.like ? pickAccountsForAction(trackTargets, options.likeLimit, trackIndex + 1) : new Set<string>();
-    const effectiveCommentCount = options.comment
-      ? Math.min(trackTargets.length, options.commentLimit ?? commentLines.length, commentLines.length)
+    const orderedPool = buildOrderedTrackPool(trackTargets, poolOffset, unfollowedTargets);
+    const repostCount = options.repost ? Math.min(orderedPool.length, options.repostLimit ?? orderedPool.length) : 0;
+    const likeCount = options.like ? Math.min(orderedPool.length, options.likeLimit ?? orderedPool.length) : 0;
+    const commentCount = options.comment
+      ? Math.min(orderedPool.length, options.commentLimit ?? commentLines.length, commentLines.length)
       : 0;
-    const commentAccounts = effectiveCommentCount > 0
-      ? pickAccountsForAction(trackTargets, effectiveCommentCount, trackIndex + 2)
-      : new Set<string>();
-    const followAccounts = canFollow
-      ? pickAccountsForAction(trackTargets, options.followLimit, trackIndex + 3, unfollowedTargets)
-      : new Set<string>();
+    const followCount = canFollow ? Math.min(orderedPool.length, options.followLimit ?? orderedPool.length) : 0;
 
-    const activeTrackTargets = trackTargets.filter((account) => {
-      const key = account.id ?? account.name;
-      return repostAccounts.has(key) || likeAccounts.has(key) || commentAccounts.has(key) || followAccounts.has(key);
-    });
+    const accountKeys = orderedPool.map((account) => account.id ?? account.name);
+    const repostAccounts = new Set(accountKeys.slice(0, repostCount));
+    const likeAccounts = new Set(accountKeys.slice(0, likeCount));
+    const commentAccounts = new Set(accountKeys.slice(0, commentCount));
+    const followAccounts = new Set(accountKeys.slice(0, followCount));
+
+    const maxActiveCount = Math.max(repostCount, likeCount, commentCount, followCount);
+    const activeTrackTargets = orderedPool.slice(0, maxActiveCount);
+    poolOffset += maxActiveCount;
 
     nextBatchStart = trackStart.plus({
       minutes: eff.accountGap * Math.max(0, activeTrackTargets.length - 1) + timing.trackGap,
