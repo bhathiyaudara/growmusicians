@@ -19,7 +19,7 @@ const { auth, handlers, signIn } = NextAuth({
     }),
   ],
   pages: { signIn: "/" },
-  session: { strategy: "jwt" },
+  session: { strategy: "jwt", maxAge: 365 * 24 * 60 * 60 },
   callbacks: {
     jwt({ token, account, user }) {
       if (account?.provider === "soundcloud" && user?.id) token.ownerId = user.id;

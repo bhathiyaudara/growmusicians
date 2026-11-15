@@ -92,7 +92,11 @@ async function writeAction({ action, token }: PreparedAction) {
       Comment: { path: `/tracks/${track}/comments`, method: "POST", body: { comment: { body: action.comment } } },
       Follow: { path: `/me/followings/${encodeURIComponent(action.targetUrn ?? "")}`, method: "PUT" },
     }[action.kind];
-    const response = await soundCloud(token, request.path, request.method, request.body);
+    const response = await soundCloud(token, request.path, request.method, request.body).catch(async (error) => {
+      if (!(error instanceof SoundCloudError && error.status === 401)) throw error;
+      const freshToken = await accessFor(action.accountId, true);
+      return soundCloud(freshToken, request.path, request.method, request.body);
+    });
     if (action.kind === "Repost" && response.status !== 201) {
       await finish(id, "Skipped", "SoundCloud did not confirm creation of a new repost.", "Running");
       return;

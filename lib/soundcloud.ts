@@ -55,24 +55,26 @@ export async function requestToken(parameters: Record<string, string>) {
     redirect: "error",
   });
   if (!response.ok) throw new SoundCloudError(response.status, retryDate(response.headers));
-  return z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1), expires_in: z.number().positive() }).parse(await response.json());
+  return z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1).optional(), expires_in: z.number().positive().default(3600) }).parse(await response.json());
 }
 
-export function tokenFields(token: Awaited<ReturnType<typeof requestToken>>) {
-  return { access: encrypt(token.access_token), refresh: encrypt(token.refresh_token), expiresAt: new Date(Date.now() + token.expires_in * 1000) };
+export function tokenFields(token: Awaited<ReturnType<typeof requestToken>>, fallbackRefresh?: string | null) {
+  const refresh = token.refresh_token ? encrypt(token.refresh_token) : fallbackRefresh ?? null;
+  if (!refresh) throw new Error("Missing SoundCloud refresh token");
+  return { access: encrypt(token.access_token), refresh, expiresAt: new Date(Date.now() + token.expires_in * 1000) };
 }
 
-export async function accessFor(id: string) {
+export async function accessFor(id: string, force = false) {
   const account = await db.connectedSoundCloudAccount.findUniqueOrThrow({ where: { id } });
-  if (account.access && account.expiresAt.getTime() > Date.now() + 60_000) return decrypt(account.access);
+  if (!force && account.access && account.expiresAt.getTime() > Date.now() + 300_000) return decrypt(account.access);
 
   return db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "ConnectedSoundCloudAccount" WHERE id = ${id} FOR UPDATE`;
     const fresh = await tx.connectedSoundCloudAccount.findUniqueOrThrow({ where: { id } });
     if (!fresh.refresh || !fresh.access) throw new Error("Account disconnected");
-    if (fresh.expiresAt.getTime() > Date.now() + 60_000) return decrypt(fresh.access);
+    if (!force && fresh.expiresAt.getTime() > Date.now() + 300_000) return decrypt(fresh.access);
     const tokens = await requestToken({ grant_type: "refresh_token", refresh_token: decrypt(fresh.refresh) });
-    await tx.connectedSoundCloudAccount.update({ where: { id }, data: tokenFields(tokens) });
+    await tx.connectedSoundCloudAccount.update({ where: { id }, data: tokenFields(tokens, fresh.refresh) });
     return tokens.access_token;
   }, { timeout: 14_000 });
 }

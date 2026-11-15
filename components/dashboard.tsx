@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
-import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, ChevronRight, ClipboardList, Clock3, Cloud, Headphones, ListChecks, Music2, Plus, Repeat2, Settings2, Users, X } from "lucide-react";
+import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, ChevronRight, ClipboardList, Clock3, Cloud, Headphones, ListChecks, Music2, Plus, RefreshCw, Repeat2, Settings2, Users, X } from "lucide-react";
 import { DateTime } from "luxon";
 import dynamic from "next/dynamic";
 import { Button } from "./button";
@@ -194,6 +194,19 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
       await workspaceRequest({ op, id });
       if (op === "disconnect") setTargetNames((current) => current.filter((value) => value !== id));
       await refreshWorkspace();
+      setMessage(op === "refresh" ? "Account data synced." : "Account disconnected.");
+    });
+  }
+
+  async function syncAllAccounts() {
+    if (!live) {
+      setMessage("Sample accounts synced.");
+      return;
+    }
+    await run(async () => {
+      const result = await workspaceRequest<{ synced: number }>({ op: "sync-accounts" });
+      await refreshWorkspace();
+      setMessage(`Synced ${result.synced} connected ${result.synced === 1 ? "account" : "accounts"}.`);
     });
   }
 
@@ -268,7 +281,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
           {message && <p className="feedback" role="status">{message}</p>}
           <ActionTable actions={actions} timeZone={timeZone} onCancel={cancel} busy={busy} />
         </section>}
-        {view === "Accounts" && <section className="panel standalone"><div className="section-title"><h2>{live ? "Connected accounts" : "Preview accounts"}</h2>{live && <a className="button primary" href="/auth/soundcloud/connect"><Plus size={16} /> Connect SoundCloud</a>}</div>{message && <p className="feedback" role="status">{message}</p>}{!available.length && <p>Connect an account to import tracks and schedule reposts.</p>}<div className="account-list">{available.map((account) => <div key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers</small></span>{live ? <div className="account-controls"><Button className="secondary" disabled={busy} onClick={() => manageAccount("refresh", account.id)}>Refresh</Button><Button className="secondary" disabled={busy} onClick={() => manageAccount("disconnect", account.id)}>Disconnect</Button></div> : <span className="pill">Sample</span>}</div>)}</div></section>}
+        {view === "Accounts" && <section className="panel standalone"><div className="section-title"><h2>{live ? "Connected accounts" : "Preview accounts"}</h2><div className="account-controls"><Button className="secondary" disabled={busy || !available.length} onClick={syncAllAccounts}><RefreshCw size={15} /> Sync accounts</Button>{live && <a className="button primary" href="/auth/soundcloud/connect"><Plus size={16} /> Connect SoundCloud</a>}</div></div>{message && <p className="feedback" role="status">{message}</p>}{!available.length && <p>Connect an account to import tracks and schedule reposts.</p>}<div className="account-list">{available.map((account) => <div key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers · Active</small></span>{live ? <div className="account-controls"><Button className="secondary" disabled={busy} onClick={() => manageAccount("refresh", account.id)}><RefreshCw size={14} /> Sync</Button><Button className="secondary" disabled={busy} onClick={() => manageAccount("disconnect", account.id)}>Disconnect</Button></div> : <span className="pill">Sample</span>}</div>)}</div></section>}
         <div className="footer-note"><AudioLines size={15} /> Growmusicians Studio</div>
       </main>
     </div>

@@ -24,20 +24,37 @@ const userInput = z.discriminatedUnion("op", [
   z.object({ op: z.literal("schedule"), tracks: z.array(z.object({ url: z.string().max(500), title: z.string().min(1).max(500), urn: trackUrn, artist: z.string().max(200).optional(), artistUrn: artistUrn.optional() })).min(1).max(15), accounts: z.array(z.string()).min(1).max(25), timing: templateSettings.extend({ start: z.string().max(20), timeZone: z.string().max(100).refine(isTimeZone).optional(), startOffset: z.number().int().min(-840).max(840).optional(), engagement: engagement.optional() }) }),
   z.object({ op: z.literal("cancel"), id: z.string() }),
   z.object({ op: z.literal("refresh"), id: z.string() }),
+  z.object({ op: z.literal("sync-accounts") }),
   z.object({ op: z.literal("disconnect"), id: z.string() }),
   z.object({ op: z.literal("save-template"), name: z.string().trim().min(1).max(60), timing: templateSettings }),
   z.object({ op: z.literal("delete-template"), name: z.string().max(60) }),
 ]);
 const fail = (error: string, status = 400) => Response.json({ error }, { status });
 
+async function syncAccount(id: string) {
+  const token = await accessFor(id);
+  const response = await soundCloud(token, "/me").catch(async (error) => {
+    if (!(error instanceof SoundCloudError && error.status === 401)) throw error;
+    return soundCloud(await accessFor(id, true), "/me");
+  });
+  const profile = profileSchema.parse(await response.json());
+  await db.connectedSoundCloudAccount.update({
+    where: { id },
+    data: { name: profile.username, followers: profile.followers_count ?? 0, avatar: profile.avatar_url },
+  });
+}
+
 export async function GET() {
   const ownerId = (await auth())?.ownerId;
   if (!ownerId) return fail("Sign in first.", 401);
-  const [accounts, actions, templates] = await Promise.all([
-    db.connectedSoundCloudAccount.findMany({ where: { ownerId, access: { not: null } }, select: { id: true, name: true, followers: true, avatar: true, updatedAt: true }, orderBy: { name: "asc" } }),
+  const [rawAccounts, actions, templates] = await Promise.all([
+    db.connectedSoundCloudAccount.findMany({ where: { ownerId, access: { not: null } }, select: { id: true, name: true, followers: true, avatar: true, expiresAt: true, updatedAt: true }, orderBy: { name: "asc" } }),
     db.scheduledAction.findMany({ where: { account: { ownerId } }, include: { account: { select: { name: true } } }, orderBy: { id: "desc" } }),
     db.autoTemplate.findMany({ where: { ownerId }, select: { name: true, accountGap: true, trackGap: true, removeAfter: true }, orderBy: { name: "asc" } }),
   ]);
+  const expiring = rawAccounts.filter(({ expiresAt }) => expiresAt.getTime() <= Date.now() + 10 * 60_000);
+  if (expiring.length) await Promise.allSettled(expiring.map(({ id }) => accessFor(id, true)));
+  const accounts = rawAccounts.map(({ id, name, followers, avatar, updatedAt }) => ({ id, name, followers, avatar, updatedAt }));
   return Response.json({ accounts, actions: actions.map((action) => ({ id: action.id, track: action.track, account: action.account.name, url: action.url, kind: action.kind, at: action.at, status: action.status, error: action.error, executedAt: action.executedAt, dueAt: action.dueAt, accountId: action.accountId, trackUrn: action.trackUrn, comment: action.comment })), templates });
 }
 
@@ -131,18 +148,30 @@ export async function POST(request: Request) {
         });
         return Response.json({ ok: true });
       }
+      case "sync-accounts": {
+        const accounts = await db.connectedSoundCloudAccount.findMany({ where: { ownerId, access: { not: null } }, select: { id: true } });
+        if (!accounts.length) return fail("No connected SoundCloud accounts to sync.", 404);
+        const results = await Promise.allSettled(accounts.map(({ id }) => syncAccount(id)));
+        const synced = results.filter((result) => result.status === "fulfilled").length;
+        if (!synced) {
+          const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+          throw rejected?.reason ?? new Error("Could not sync accounts");
+        }
+        return Response.json({ ok: true, synced });
+      }
       case "refresh":
       case "disconnect": {
         const account = await db.connectedSoundCloudAccount.findFirst({ where: { id: payload.id, ownerId, access: { not: null } } });
         if (!account) return fail("Account is unavailable.", 404);
-        const token = await accessFor(account.id);
         if (payload.op === "refresh") {
-          const profile = profileSchema.parse(await (await soundCloud(token, "/me")).json());
-          await db.connectedSoundCloudAccount.update({ where: { id: account.id }, data: { name: profile.username, followers: profile.followers_count ?? 0, avatar: profile.avatar_url } });
+          await syncAccount(account.id);
         } else {
-          await soundCloud(token, "/disconnect", "POST").catch((error) => {
-            if (!(error instanceof SoundCloudError && error.status === 401)) throw error;
-          });
+          const token = await accessFor(account.id).catch(() => null);
+          if (token) {
+            await soundCloud(token, "/disconnect", "POST").catch((error) => {
+              if (!(error instanceof SoundCloudError && error.status === 401)) throw error;
+            });
+          }
           await db.$transaction([
             db.connectedSoundCloudAccount.update({ where: { id: account.id }, data: { access: null, refresh: null } }),
             db.scheduledAction.updateMany({ where: { accountId: account.id, status: "Planned" }, data: { status: "Cancelled", error: "Account disconnected." } }),
