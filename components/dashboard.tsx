@@ -11,7 +11,7 @@ const Calendar = dynamic(() => import("./schedule-calendar"), { ssr: false });
 const steps = [
   { name: "Media", detail: "Add tracks", icon: Music2 },
   { name: "Accounts", detail: "Select channels", icon: Users },
-  { name: "Timing", detail: "Set the pace", icon: Settings2 },
+  { name: "Settings", detail: "Timing and actions", icon: Settings2 },
   { name: "Review", detail: "Confirm schedule", icon: ListChecks },
 ];
 const nav = [
@@ -140,7 +140,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
       setMessage("");
       return;
     }
-    if (!preview.length || new Date(preview[0].at) <= new Date()) return setMessage("Choose a future start time in Timing.");
+    if (!preview.length || new Date(preview[0].at) <= new Date()) return setMessage("Choose a future start time in Settings.");
     if (live) {
       await run(async () => {
         const result = await workspaceRequest<{ count: number; skipped: number }>({ op: "schedule", accounts: targets.map(({ id }) => id), tracks, timing: { ...timing, engagement } });
@@ -262,7 +262,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
                 <div className="account-list">{available.map((account) => <label key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers</small></span><input type="checkbox" checked={targetNames.includes(account.id ?? account.name)} onChange={(event) => setTargetNames((current) => event.target.checked ? [...current, account.id ?? account.name] : current.filter((name) => name !== (account.id ?? account.name)))} /></label>)}</div>
               </>}
               {step === 2 && <>
-                <h2>Set schedule timing</h2><p>Times are displayed in Asia/Colombo (UTC+05:30).</p>
+                <h2>Schedule settings</h2><p>Times are displayed in Asia/Colombo (UTC+05:30).</p>
                 <div className="form-grid">
                   <label>Start time<input type="datetime-local" value={timing.start} onChange={(event) => setTiming({ ...timing, start: event.target.value })} /></label>
                   <label>Apply template<select defaultValue="" onChange={(event) => { const template = templates.find(({ name }) => name === event.target.value); if (template) setTiming({ ...timing, ...template }); }}><option value="">Choose template</option>{templates.map(({ name }) => <option key={name}>{name}</option>)}</select></label>
