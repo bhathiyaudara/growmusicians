@@ -29,6 +29,11 @@ const availableTimeZones = Intl.supportedValuesOf?.("timeZone") ?? [
 ];
 const defaults = { start: "", accountGap: 60, trackGap: 60, removeAfter: 0 };
 
+function currentStart(zone: string) {
+  const now = DateTime.now().setZone(zone);
+  return { timeZone: zone, start: now.toFormat(localTimeFormat), startOffset: now.offset };
+}
+
 function getSaved<T,>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback; }
   catch { return fallback; }
@@ -97,8 +102,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     const savedZone = getSaved<string | null>(timeZoneKey, null);
     const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const timeZone = isTimeZone(savedZone) ? savedZone : isTimeZone(browserZone) ? browserZone : ZONE;
-    const start = DateTime.now().setZone(timeZone).plus({ hours: 1 });
-    setTiming((current) => ({ ...current, timeZone, start: start.toFormat(localTimeFormat), startOffset: start.offset }));
+    setTiming((current) => ({ ...current, ...currentStart(timeZone) }));
     setReady(true);
   }, [live]);
 
@@ -119,6 +123,9 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
   async function next() {
     if (step === 0 && tracks.length === 0) return setMessage("Add at least one track to continue.");
     if (step === 1 && targets.length === 0) return setMessage("Choose at least one account to continue.");
+    if (step === 1 && (!start || start.toMillis() <= Date.now())) {
+      setTiming((current) => ({ ...current, ...currentStart(timeZone) }));
+    }
     if (step === 2) {
       if (![engagement.repost, engagement.like, engagement.comment, engagement.follow].some(Boolean)) return setMessage("Select at least one action.");
       if (engagement.comment && targets.some(({ id, name }) => !engagement.sharedComment.trim() && !engagement.accountComments[id ?? name]?.trim())) {
@@ -126,14 +133,14 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
       }
       if (live && engagement.follow && tracks.some(({ artistUrn }) => !artistUrn)) return setMessage("Re-import tracks with a missing uploader before scheduling follows.");
       if (!start) return setMessage("Choose a start time that exists in the selected time zone.");
-      if (!preview.length || start.toMillis() <= Date.now()) return setMessage("Choose a future start time and valid spacing.");
+      if (!preview.length || start.toMillis() < Date.now() - 15 * 60_000) return setMessage("Choose the current time or a future start time and valid spacing.");
     }
     if (step < 3) {
       setStep(step + 1);
       setMessage("");
       return;
     }
-    if (!preview.length || !start || start.toMillis() <= Date.now()) return setMessage("Choose a future start time in Settings.");
+    if (!preview.length || !start || start.toMillis() < Date.now() - 15 * 60_000) return setMessage("Choose the current time or a future start time in Settings.");
     if (live) {
       await run(async () => {
         const result = await workspaceRequest<{ count: number; skipped: number }>({ op: "schedule", accounts: targets.map(({ id }) => id), tracks, timing: { ...timing, engagement } });
@@ -157,7 +164,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
     setStep(0);
     setTracks([]);
     setTargetNames([]);
-    setTiming((current) => ({ ...current, engagement: { ...defaultEngagement, ...current.engagement, sharedComment: "", accountComments: {} } }));
+    setTiming((current) => ({ ...current, ...currentStart(current.timeZone ?? ZONE), engagement: { ...defaultEngagement, ...current.engagement, sharedComment: "", accountComments: {} } }));
     setMessage(`${count} planned actions saved.${live && count ? " Due actions run automatically." : ""}${skipped ? ` ${skipped} previous reposts skipped.` : ""}`);
   }
 
@@ -238,7 +245,7 @@ export default function Dashboard({ live = false }: { live?: boolean }) {
               {step === 2 && <>
                 <h2>Schedule settings</h2><p>Set a start time, time zone, and actions.</p>
                 <div className="form-grid">
-                  <label>Start time<input type="datetime-local" value={timing.start} onChange={(event) => setTiming({ ...timing, start: event.target.value, startOffset: undefined })} /></label>
+                  <div className="start-time-field"><div className="label-row"><label htmlFor="schedule-start-time">Start time</label><button type="button" className="text-button" onClick={() => setTiming((current) => ({ ...current, ...currentStart(timeZone) }))}>Use current time</button></div><input id="schedule-start-time" type="datetime-local" value={timing.start} onChange={(event) => setTiming({ ...timing, start: event.target.value, startOffset: undefined })} /></div>
                   <TimeZoneSelect value={timeZone} onChange={changeTimeZone} />
                   {startOptions.length > 1 && <div className="offset-choice time-zone-select"><label htmlFor="schedule-start-offset">Clock time occurs twice on this date</label><select id="schedule-start-offset" value={start?.offset ?? startOptions[0].offset} onChange={(event) => setTiming({ ...timing, startOffset: Number(event.target.value) })}>
                     {startOptions.map((option, index) => <option key={option.offset} value={option.offset}>{index === 0 ? "First occurrence" : "Second occurrence"} · UTC{option.toFormat("ZZ")}</option>)}

@@ -95,7 +95,7 @@ export async function POST(request: Request) {
         if (options?.follow && tracks.some((track) => !track.artistUrn)) return fail("Re-import tracks whose uploader could not be identified before scheduling follows.");
         const start = resolveScheduleStart(payload.timing);
         if (!start) return fail("Choose a valid start time in the selected time zone.");
-        if (start.toMillis() <= Date.now()) return fail("Choose a future start time.");
+        if (start.toMillis() < Date.now() - 15 * 60_000) return fail("Choose the current time or a future start time.");
         const plan = planSchedule(tracks, accounts.map(({ id, name, followers }) => ({ id, name, followers, initials: "", color: "" })), payload.timing);
         if (!plan.length) return fail("Select at least one action and a valid start time.");
         const removeDuplicates = Boolean(options?.removeDuplicates);
