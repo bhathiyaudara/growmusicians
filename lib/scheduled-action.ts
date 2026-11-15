@@ -1,3 +1,4 @@
+import type { ScheduledAction } from "@prisma/client";
 import { db } from "./db";
 import { accessFor, alreadyReposted, soundCloud, SoundCloudError } from "./soundcloud";
 
@@ -13,27 +14,29 @@ export async function postponeAction(id: string, dueAt: Date, error: string, sta
 
 export class TerminalActionError extends Error {}
 
-export async function executeAction(id: string) {
+type PreparedAction = { action: ScheduledAction; token: string };
+
+async function finish(id: string, status: "Skipped" | "Failed", error: string, from: "Planned" | "Running" = "Planned") {
+  await db.scheduledAction.updateMany({ where: { id, status: from }, data: { status, error } });
+}
+
+async function prepareAction(id: string): Promise<PreparedAction | undefined> {
   const action = await db.scheduledAction.findUnique({
     where: { id }, include: { account: true, parent: true },
   });
   if (!action || action.status !== "Planned" || action.dueAt.getTime() > Date.now()) return;
   if (!action.account.access) throw new TerminalActionError("SoundCloud account disconnected.");
 
-  const finish = (status: "Skipped" | "Failed", error: string, from: "Planned" | "Running" = "Planned") => db.scheduledAction.updateMany({
-    where: { id, status: from }, data: { status, error },
-  });
-
   if (action.kind === "Unrepost" && action.parent?.status !== "Completed") {
     if (action.parent && ["Planned", "Running"].includes(action.parent.status)) {
       await postponeAction(id, new Date(Date.now() + 60_000), "Waiting for the original repost.");
-    } else await finish("Skipped", "The scheduler did not create the original repost.");
+    } else await finish(id, "Skipped", "The scheduler did not create the original repost.");
     return;
   }
 
   const now = Date.now();
   if (action.kind !== "Unrepost" && now - action.at.getTime() > day) {
-    await finish("Skipped", "The planned action is more than 24 hours overdue.");
+    await finish(id, "Skipped", "The planned action is more than 24 hours overdue.");
     return;
   }
 
@@ -43,12 +46,12 @@ export async function executeAction(id: string) {
       select: { id: true },
     });
     if (previous) {
-      await finish("Skipped", "This account reposted the track in a previous schedule.");
+      await finish(id, "Skipped", "This account reposted the track in a previous schedule.");
       return;
     }
   }
   if (action.kind === "Follow" && action.targetUrn === action.account.urn) {
-    await finish("Skipped", "An account cannot follow itself.");
+    await finish(id, "Skipped", "An account cannot follow itself.");
     return;
   }
 
@@ -56,45 +59,22 @@ export async function executeAction(id: string) {
   if (action.kind === "Repost" || action.kind === "Unrepost") {
     const exists = await alreadyReposted(token, action.trackUrn);
     if (action.kind === "Repost" && exists) {
-      await finish("Skipped", "This track already has a repost on the account.");
+      await finish(id, "Skipped", "This track already has a repost on the account.");
       return;
     }
     if (action.kind === "Unrepost" && !exists) {
-      await finish("Skipped", "The repost is already absent.");
+      await finish(id, "Skipped", "The repost is already absent.");
       return;
     }
   }
   if (action.kind === "Comment" && !action.comment) throw new TerminalActionError("Missing comment text.");
   if (action.kind === "Follow" && !action.targetUrn) throw new TerminalActionError("Missing artist account.");
 
-  const claim = await db.$transaction(async (tx) => {
-    // Serialize capacity reservations across background runners.
-    await tx.$queryRaw`SELECT 1::int AS locked FROM pg_advisory_xact_lock(719407231)`;
-    const now = Date.now();
-    const pause = await tx.apiWindow.findUnique({ where: { key: "soundcloud-pause" } });
-    if (pause && pause.resetsAt.getTime() > now) {
-      return { dueAt: pause.resetsAt, error: "Waiting for SoundCloud’s rate limit to reset." };
-    }
-    const daily = await tx.scheduledAction.count({ where: { accountId: action.accountId, triedAt: { gte: new Date(now - day) } } });
-    const hourly = await tx.scheduledAction.count({ where: { accountId: action.accountId, triedAt: { gte: new Date(now - hour) } } });
-    const shared = await tx.scheduledAction.count({ where: { triedAt: { gte: new Date(now - day) } } });
-    if (hourly >= 4 || daily >= 16 || shared >= 250) {
-      return { dueAt: new Date(now + (hourly >= 4 ? 15 * 60_000 : hour)), error: "Waiting for the action capacity to reset." };
-    }
-    const running = await tx.scheduledAction.findFirst({
-      where: { accountId: action.accountId, status: "Running", startedAt: { gte: new Date(now - 5 * 60_000) } },
-      select: { id: true },
-    });
-    if (running) return { dueAt: new Date(now + 15_000), error: "Waiting for the other action on this account to finish." };
-    const claimed = await tx.scheduledAction.updateMany({
-      where: { id, status: "Planned", dueAt: { lte: new Date(now) }, account: { access: { not: null } } },
-      data: { status: "Running", startedAt: new Date(now), triedAt: new Date(now), error: null },
-    });
-    return claimed.count ? true : null;
-  });
-  if (claim === null) return;
-  if (claim !== true) return postponeAction(id, claim.dueAt, claim.error);
+  return { action, token };
+}
 
+async function writeAction({ action, token }: PreparedAction) {
+  const { id } = action;
   try {
     const track = encodeURIComponent(action.trackUrn);
     const request = {
@@ -106,7 +86,7 @@ export async function executeAction(id: string) {
     }[action.kind];
     const response = await soundCloud(token, request.path, request.method, request.body);
     if (action.kind === "Repost" && response.status !== 201) {
-      await finish("Skipped", "SoundCloud did not confirm creation of a new repost.", "Running");
+      await finish(id, "Skipped", "SoundCloud did not confirm creation of a new repost.", "Running");
       return;
     }
   } catch (error) {
@@ -116,7 +96,7 @@ export async function executeAction(id: string) {
       return postponeAction(id, resetsAt, error.message, "Running");
     }
     const message = error instanceof SoundCloudError && error.status < 500 ? error.message : "SoundCloud write outcome is uncertain. Check the account before rescheduling.";
-    await finish("Failed", message, "Running");
+    await finish(id, "Failed", message, "Running");
     throw new TerminalActionError(message);
   }
 
@@ -128,4 +108,72 @@ export async function executeAction(id: string) {
       await tx.scheduledAction.updateMany({ where: { parentId: id, status: "Planned" }, data: { dueAt } });
     }
   });
+}
+
+async function reserveBatch(accountId: string, ids: string[]) {
+  return db.$transaction(async (tx) => {
+    // Serialize capacity reservations across background runners.
+    await tx.$queryRaw`SELECT 1::int AS locked FROM pg_advisory_xact_lock(719407231)`;
+    const now = Date.now();
+    const candidates = await tx.scheduledAction.findMany({
+      where: { id: { in: ids }, status: "Planned", dueAt: { lte: new Date(now) }, account: { access: { not: null } } },
+      select: { id: true, kind: true },
+    });
+    const readyIds = candidates.map(({ id }) => id);
+    if (!readyIds.length) return { ids: [] };
+    const pause = await tx.apiWindow.findUnique({ where: { key: "soundcloud-pause" } });
+    if (pause && pause.resetsAt.getTime() > now) {
+      return { ids: [], waitIds: readyIds, dueAt: pause.resetsAt, error: "Waiting for SoundCloud’s rate limit to reset." };
+    }
+    const repostCount = candidates.filter(({ kind }) => kind === "Repost" || kind === "Unrepost").length;
+    const likeCount = candidates.filter(({ kind }) => kind === "Like").length;
+    const repostsUsed = repostCount ? await tx.scheduledAction.count({ where: { kind: { in: ["Repost", "Unrepost"] }, triedAt: { gte: new Date(now - day) } } }) : 0;
+    const likesUsed = likeCount ? await tx.scheduledAction.count({ where: { kind: "Like", triedAt: { gte: new Date(now - day) } } }) : 0;
+    if ((repostCount && repostsUsed + repostCount > 500) || (likeCount && likesUsed + likeCount > 500)) {
+      return { ids: [], waitIds: readyIds, dueAt: new Date(now + hour), error: "Waiting for the action capacity to reset." };
+    }
+    const running = await tx.scheduledAction.findFirst({
+      where: { accountId, status: "Running", startedAt: { gte: new Date(now - 5 * 60_000) } },
+      select: { id: true },
+    });
+    if (running) return { ids: [], waitIds: readyIds, dueAt: new Date(now + 15_000), error: "Waiting for the other action on this account to finish." };
+    const claimed = await tx.scheduledAction.updateManyAndReturn({
+      where: { id: { in: readyIds }, status: "Planned", dueAt: { lte: new Date(now) }, account: { access: { not: null } } },
+      data: { status: "Running", startedAt: new Date(now), triedAt: new Date(now), error: null },
+      select: { id: true },
+    });
+    return { ids: claimed.map(({ id }) => id) };
+  });
+}
+
+export async function executeActionBatch(ids: string[]) {
+  const prepared = await Promise.allSettled(ids.map(prepareAction));
+  const ready = prepared.flatMap((result) => result.status === "fulfilled" && result.value ? [result.value] : []);
+  const writes = new Map<string, Promise<void>>();
+  if (ready.length) {
+    const accountId = ready[0].action.accountId;
+    const reservation = await reserveBatch(accountId, ready.map(({ action }) => action.id));
+    if (reservation.waitIds && reservation.dueAt && reservation.error) {
+      const { waitIds, dueAt, error } = reservation;
+      await db.scheduledAction.updateMany({
+        where: { id: { in: waitIds }, status: "Planned" },
+        data: { dueAt, error },
+      });
+    } else {
+      const claimed = new Set(reservation.ids);
+      // Start every eligible write together after reserving capacity for the batch.
+      for (const item of ready) {
+        if (claimed.has(item.action.id)) writes.set(item.action.id, writeAction(item));
+      }
+    }
+  }
+  return Promise.allSettled(prepared.map(async (result) => {
+    if (result.status === "rejected") throw result.reason;
+    if (result.value) await writes.get(result.value.action.id);
+  }));
+}
+
+export async function executeAction(id: string) {
+  const [result] = await executeActionBatch([id]);
+  if (result.status === "rejected") throw result.reason;
 }
