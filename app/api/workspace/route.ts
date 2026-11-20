@@ -13,19 +13,20 @@ export const maxDuration = 60;
 class ScheduleStartError extends Error {}
 
 const templateSettings = z.object({ accountGap: z.number().int().min(1).max(10080), trackGap: z.number().int().min(1).max(10080), removeAfter: z.literal([0, 12, 24, 48, 168]) });
-const actionLimit = z.number().int().min(1).max(200).nullable().optional();
+const actionLimit = z.number().int().min(1).max(5000).nullable().optional();
+const optOffset = z.number().int().min(-840).max(840).nullable().optional().transform((v) => v ?? undefined);
 const engagement = z.object({
   repost: z.boolean(), like: z.boolean(), follow: z.boolean(), comment: z.boolean(),
   repostLimit: actionLimit, likeLimit: actionLimit, commentLimit: actionLimit, followLimit: actionLimit,
-  removeDuplicates: z.boolean(), sharedComment: z.string().trim().max(5000),
+  removeDuplicates: z.boolean(), sharedComment: z.string().trim().max(50000),
   accountComments: z.record(z.string(), z.string().trim().max(1000)),
 });
 const trackScheduleSettings = z.object({
-  start: z.string().max(20).optional(),
-  startOffset: z.number().int().min(-840).max(840).optional(),
+  start: z.string().max(40).optional(),
+  startOffset: optOffset,
   accountGap: z.number().int().min(1).max(10080).optional(),
   removeAfter: z.literal([0, 12, 24, 48, 168]).optional(),
-  accounts: z.array(z.string()).min(1).max(200).optional(),
+  accounts: z.array(z.string()).max(5000).optional(),
   engagement: engagement.optional(),
 });
 const artistUrn = z.string().regex(/^soundcloud:users:\d+$/);
@@ -33,7 +34,26 @@ const trackUrn = z.string().regex(/^soundcloud:tracks:\d+$/);
 const userInput = z.discriminatedUnion("op", [
   z.object({ op: z.literal("search-tracks"), query: z.string().trim().min(3).max(160) }),
   z.object({ op: z.literal("import"), urls: z.array(z.string().max(500)).min(1).max(15) }),
-  z.object({ op: z.literal("schedule"), tracks: z.array(z.object({ url: z.string().max(500), title: z.string().min(1).max(500), urn: trackUrn, artist: z.string().max(200).optional(), artistUrn: artistUrn.optional() })).min(1).max(15), accounts: z.array(z.string()).min(1).max(200), timing: templateSettings.extend({ start: z.string().max(20), timeZone: z.string().max(100).refine(isTimeZone).optional(), startOffset: z.number().int().min(-840).max(840).optional(), engagement: engagement.optional(), trackSettings: z.record(z.string().max(500), trackScheduleSettings).optional() }) }),
+  z.object({
+    op: z.literal("schedule"),
+    tracks: z.array(
+      z.object({
+        url: z.string().max(500),
+        title: z.string().min(1).max(500),
+        urn: trackUrn,
+        artist: z.string().max(500).nullable().optional().transform((v) => v ?? undefined),
+        artistUrn: artistUrn.nullable().optional().transform((v) => v ?? undefined),
+      }),
+    ).min(1).max(15),
+    accounts: z.array(z.string()).min(1).max(5000),
+    timing: templateSettings.extend({
+      start: z.string().max(40),
+      timeZone: z.string().max(100).refine(isTimeZone).optional(),
+      startOffset: optOffset,
+      engagement: engagement.optional(),
+      trackSettings: z.record(z.string().max(500), trackScheduleSettings).optional(),
+    }),
+  }),
   z.object({ op: z.literal("cancel"), id: z.string() }),
   z.object({ op: z.literal("refresh"), id: z.string() }),
   z.object({ op: z.literal("sync-accounts") }),
@@ -94,8 +114,6 @@ export async function GET() {
     }
   }
   const rawAccounts = [...rawAccountsMap.values()].sort((a, b) => a.name.localeCompare(b.name));
-  const expiring = rawAccounts.filter(({ expiresAt }) => expiresAt.getTime() <= Date.now() + 10 * 60_000);
-  if (expiring.length) await Promise.allSettled(expiring.map(({ id }) => accessFor(id, true)));
   const accounts = rawAccounts.map(({ id, name, followers, avatar, updatedAt }) => ({ id, name, followers, avatar, updatedAt }));
   const profile = {
     id: ownerId,
@@ -140,11 +158,24 @@ export async function POST(request: Request) {
       case "search-tracks": {
         const parsed = payload.op === "import" ? payload.urls.map(normalizeTrackLink) : [];
         if (parsed.some((url) => url === null)) return fail("Enter valid public SoundCloud track links.");
-        const account = await db.connectedSoundCloudAccount.findFirst({
-          where: isAdmin ? { access: { not: null } } : { ownerId, access: { not: null } }, select: { id: true }, orderBy: { updatedAt: "desc" },
+        const candidates = await db.connectedSoundCloudAccount.findMany({
+          where: isAdmin ? { access: { not: null } } : { ownerId, access: { not: null } },
+          select: { id: true },
+          orderBy: [{ expiresAt: "desc" }, { updatedAt: "desc" }],
+          take: 5,
         });
-        if (!account) return fail("Connect a SoundCloud account before looking up tracks.");
-        const token = await accessFor(account.id);
+        if (!candidates.length) return fail("Connect a SoundCloud account before looking up tracks.");
+        let token: string | null = null;
+        let lastTokenError: unknown;
+        for (const candidate of candidates) {
+          try {
+            token = await accessFor(candidate.id);
+            break;
+          } catch (err) {
+            lastTokenError = err;
+          }
+        }
+        if (!token) throw lastTokenError ?? new SoundCloudError(401);
         if (payload.op === "search-tracks") return Response.json({ tracks: await searchTracks(token, payload.query) });
         const tracks = [];
         for (const url of new Set(parsed)) if (url) tracks.push(await resolveTrack(token, url));
@@ -206,7 +237,7 @@ export async function POST(request: Request) {
         const plan = planSchedule(tracks, defaultAccounts, payload.timing, allAccounts);
         if (!plan.length) return fail("Select at least one action and a valid start time.");
         const checkDuplicates = effectiveTracks.some(({ eff }) => eff.engagement.repost && eff.engagement.removeDuplicates);
-        const result = await db.$transaction(async (tx) => {
+        const { planned, skipped } = await db.$transaction(async (tx) => {
           const history = checkDuplicates ? await tx.scheduledAction.findMany({
             where: { accountId: { in: allIds }, trackUrn: { in: tracks.map(({ urn }) => urn) }, kind: "Repost", status: "Completed" },
             select: { accountId: true, trackUrn: true },
@@ -225,28 +256,33 @@ export async function POST(request: Request) {
             return { parentId: repost.id, accountId: repost.accountId, trackUrn: repost.trackUrn, track: repost.track, url: repost.url, kind: "Unrepost" as const, at, dueAt: at };
           });
           const children = removals.length ? await tx.scheduledAction.createManyAndReturn({ data: removals, skipDuplicates: true }) : [];
-          const planned = [...created, ...children].filter(({ status }) => status === "Planned");
-          if (planned.length && (process.env.VERCEL_ENV === "production" || process.env.WORKFLOW_SCHEDULER === "enabled")) {
-            const byAccount = new Map<string, typeof planned>();
-            for (const action of planned) {
-              const group = byAccount.get(action.accountId);
-              if (group) group.push(action);
-              else byAccount.set(action.accountId, [action]);
-            }
-            try {
-              await Promise.all([...byAccount.values()].map((group) => startWorkflow(runScheduledActions, [
-                group.map(({ id }) => id),
-                Math.min(...group.map(({ dueAt }) => dueAt.getTime())),
-              ])));
-            } catch (error) {
-              console.error("Could not start scheduled actions workflow", error instanceof Error ? error.name : "Unknown");
-              throw new ScheduleStartError();
-            }
-          }
-          const skipped = created.filter(({ status }) => status === "Skipped").length;
-          return { count: planned.length, skipped };
+          const plannedRows = [...created, ...children].filter(({ status }) => status === "Planned");
+          const skippedCount = created.filter(({ status }) => status === "Skipped").length;
+          return { planned: plannedRows, skipped: skippedCount };
         }, { timeout: 25_000 });
-        return Response.json(result);
+
+        if (planned.length && (process.env.VERCEL_ENV === "production" || process.env.WORKFLOW_SCHEDULER === "enabled")) {
+          const sortedPlanned = [...planned].sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime());
+          const chunkSize = 100;
+          const chunks: (typeof sortedPlanned)[] = [];
+          for (let i = 0; i < sortedPlanned.length; i += chunkSize) {
+            chunks.push(sortedPlanned.slice(i, i + chunkSize));
+          }
+          try {
+            await Promise.all(
+              chunks.map((group) =>
+                startWorkflow(runScheduledActions, [
+                  group.map(({ id }) => id),
+                  Math.min(...group.map(({ dueAt }) => dueAt.getTime())),
+                ]),
+              ),
+            );
+          } catch (error) {
+            console.error("Could not start scheduled actions workflow", error instanceof Error ? error.name : "Unknown");
+            throw new ScheduleStartError();
+          }
+        }
+        return Response.json({ count: planned.length, skipped });
       }
       case "cancel": {
         await db.$transaction(async (tx) => {

@@ -87,10 +87,11 @@ export function isTimeZone(value: unknown): value is string {
 }
 
 export function scheduleStartOptions(start: string, timeZone: string) {
-  if (!isTimeZone(timeZone) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(start)) return [];
-  const local = DateTime.fromISO(start, { zone: timeZone });
+  const normalizedStart = start.trim().slice(0, 16);
+  if (!isTimeZone(timeZone) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(normalizedStart)) return [];
+  const local = DateTime.fromISO(normalizedStart, { zone: timeZone });
   // Luxon normalizes a skipped clock time forward, so check the round trip.
-  if (!local.isValid || local.toFormat(localTimeFormat) !== start) return [];
+  if (!local.isValid || local.toFormat(localTimeFormat) !== normalizedStart) return [];
   return local.getPossibleOffsets().sort((a, b) => a.toMillis() - b.toMillis());
 }
 

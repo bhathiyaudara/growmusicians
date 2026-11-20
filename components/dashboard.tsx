@@ -372,11 +372,19 @@ export default function Dashboard({ live = false, initialView = "Create schedule
         const cleanedTrackSettings = Object.fromEntries(
           Object.entries(timing.trackSettings ?? {}).filter(([key]) => activeKeys.has(key)),
         );
+        const selectedAccountIds = targets.map(({ id }) => id).filter((id): id is string => Boolean(id));
+        const fallbackAccountIds = [...new Set(tracks.flatMap((track) => getEffectiveTrackSettings(track, timing, defaultAccountKeys).accounts))];
         const result = await workspaceRequest<{ count: number; skipped: number }>({
           op: "schedule",
-          accounts: targets.map(({ id }) => id),
+          accounts: selectedAccountIds.length ? selectedAccountIds : fallbackAccountIds,
           tracks,
-          timing: { ...timing, engagement, trackSettings: cleanedTrackSettings },
+          timing: {
+            ...timing,
+            accountGap: Math.min(10080, Math.max(1, Math.trunc(timing.accountGap || 1))),
+            trackGap: Math.min(10080, Math.max(1, Math.trunc(timing.trackGap || 1))),
+            engagement,
+            trackSettings: cleanedTrackSettings,
+          },
         });
         if (!result.count && !result.skipped) throw new Error("These actions are already in your schedule.");
         await refreshWorkspace();
@@ -658,8 +666,8 @@ export default function Dashboard({ live = false, initialView = "Create schedule
                       {startOptions.length > 1 && <div className="offset-choice time-zone-select"><label htmlFor="schedule-start-offset">Clock time occurs twice on this date</label><select id="schedule-start-offset" value={start?.offset ?? startOptions[0].offset} onChange={(event) => setTiming({ ...timing, startOffset: Number(event.target.value) })}>
                         {startOptions.map((option, index) => <option key={option.offset} value={option.offset}>{index === 0 ? "First occurrence" : "Second occurrence"} · UTC{option.toFormat("ZZ")}</option>)}
                       </select></div>}
-                      <label>Minutes between accounts<input type="number" min={1} max={10080} value={timing.accountGap} onChange={(event) => setTiming({ ...timing, accountGap: Math.max(1, event.target.valueAsNumber || 1) })} /></label>
-                      <label>Minutes between track batches<input type="number" min={1} max={10080} value={timing.trackGap} onChange={(event) => setTiming({ ...timing, trackGap: Math.max(1, event.target.valueAsNumber || 1) })} /></label>
+                      <label>Minutes between accounts<input type="number" min={1} max={10080} value={timing.accountGap} onChange={(event) => setTiming({ ...timing, accountGap: Math.min(10080, Math.max(1, Math.trunc(event.target.valueAsNumber || 1))) })} /></label>
+                      <label>Minutes between track batches<input type="number" min={1} max={10080} value={timing.trackGap} onChange={(event) => setTiming({ ...timing, trackGap: Math.min(10080, Math.max(1, Math.trunc(event.target.valueAsNumber || 1))) })} /></label>
                       <label>Auto-unrepost<select disabled={!engagement.repost} value={timing.removeAfter} onChange={(event) => setTiming({ ...timing, removeAfter: Number(event.target.value) })}><option value={0}>Never</option><option value={12}>After 12 hours</option><option value={24}>After 24 hours</option><option value={48}>After 48 hours</option><option value={168}>After 7 days</option></select></label>
                     </div>
                     <EngagementFields engagement={engagement} targets={targets} onChange={updateEngagement} />
@@ -771,7 +779,7 @@ export default function Dashboard({ live = false, initialView = "Create schedule
                       </div>
 
                       <div className="form-grid">
-                        <label>Minutes between accounts<input type="number" min={1} max={10080} value={activeEff.accountGap} onChange={(event) => updateTrackSettings(activeTrack, () => ({ accountGap: Math.max(1, event.target.valueAsNumber || 1) }))} /></label>
+                        <label>Minutes between accounts<input type="number" min={1} max={10080} value={activeEff.accountGap} onChange={(event) => updateTrackSettings(activeTrack, () => ({ accountGap: Math.min(10080, Math.max(1, Math.trunc(event.target.valueAsNumber || 1))) }))} /></label>
                         <label>Auto-unrepost<select disabled={!activeEff.engagement.repost} value={activeEff.removeAfter} onChange={(event) => updateTrackSettings(activeTrack, () => ({ removeAfter: Number(event.target.value) }))}><option value={0}>Never</option><option value={12}>After 12 hours</option><option value={24}>After 24 hours</option><option value={48}>After 48 hours</option><option value={168}>After 7 days</option></select></label>
                       </div>
 
@@ -1024,7 +1032,7 @@ function EngagementFields({
         <textarea
           id={commentBoxId}
           rows={Math.min(8, Math.max(2, maxComments))}
-          maxLength={5000}
+          maxLength={50000}
           placeholder={"Fire track!\nClean mix and heavy bass!\nBig tune!"}
           value={engagement.sharedComment}
           onChange={(event) => {
