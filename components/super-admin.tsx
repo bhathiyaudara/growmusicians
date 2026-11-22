@@ -95,6 +95,7 @@ type AdminPayload = {
   users: AdminUser[];
   accounts: AdminAccount[];
   actions: AdminAction[];
+  envConfig?: Record<string, string>;
 };
 
 const previewData: AdminPayload = {
@@ -196,6 +197,7 @@ export default function SuperAdminPanel({
   const [resetTarget, setResetTarget] = useState<{ id: string; label: string } | null>(null);
   const [resetPasswordInput, setResetPasswordInput] = useState("");
   const [transferTargets, setTransferTargets] = useState<Record<string, string>>({});
+  const [showEnv, setShowEnv] = useState(false);
 
   const loadAdmin = useCallback(async () => {
     if (!live) {
@@ -439,6 +441,68 @@ export default function SuperAdminPanel({
               </Button>
             </div>
           </section>
+
+          {data.envConfig && (
+            <section className="panel standalone">
+              <div className="settings-header">
+                <div>
+                  <h2>Deployment Environment Variables (Hostinger / .env)</h2>
+                  <p>Copy your active production environment variables to paste directly into Hostinger.</p>
+                </div>
+                <div className="account-controls">
+                  <Button className="secondary" onClick={() => setShowEnv((v) => !v)}>
+                    <KeyRound size={15} /> {showEnv ? "Hide values" : "Show values"}
+                  </Button>
+                  <Button
+                    className="primary"
+                    onClick={() => {
+                      const text = Object.entries(data.envConfig ?? {})
+                        .map(([k, v]) => `${k}=${v}`)
+                        .join("\n");
+                      void navigator.clipboard.writeText(text).then(() => {
+                        setMessage("Copied all KEY=value environment variables to clipboard!");
+                      });
+                    }}
+                  >
+                    <Check size={15} /> Copy all KEY=value lines
+                  </Button>
+                </div>
+              </div>
+              {showEnv && (
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Key</th>
+                        <th>Value</th>
+                        <th>Copy</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Object.entries(data.envConfig).map(([key, val]) => (
+                        <tr key={key}>
+                          <td><strong><code>{key}</code></strong></td>
+                          <td style={{ wordBreak: "break-all", fontFamily: "monospace", fontSize: "13px" }}>{val}</td>
+                          <td>
+                            <Button
+                              className="secondary"
+                              onClick={() => {
+                                void navigator.clipboard.writeText(val).then(() => {
+                                  setMessage(`Copied ${key} to clipboard.`);
+                                });
+                              }}
+                            >
+                              Copy
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
         </>
       )}
 

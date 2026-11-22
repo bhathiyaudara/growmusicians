@@ -276,6 +276,17 @@ export async function GET() {
       error: action.error,
       comment: action.comment,
     })),
+    envConfig: {
+      APP_MODE: process.env.APP_MODE ?? "live",
+      AUTH_URL: process.env.AUTH_URL ?? "https://app.grooveentertainments.com",
+      AUTH_SECRET: process.env.AUTH_SECRET ?? "",
+      DATABASE_URL: process.env.DATABASE_URL ?? "",
+      TOKEN_ENCRYPTION_KEY: process.env.TOKEN_ENCRYPTION_KEY ?? "",
+      SOUNDCLOUD_CLIENT_ID: process.env.SOUNDCLOUD_CLIENT_ID ?? "",
+      SOUNDCLOUD_CLIENT_SECRET: process.env.SOUNDCLOUD_CLIENT_SECRET ?? "",
+      SOUNDCLOUD_REDIRECT_URI: process.env.SOUNDCLOUD_REDIRECT_URI ?? "https://app.grooveentertainments.com/auth/soundcloud/callback",
+      SOUNDCLOUD_WRITES: process.env.SOUNDCLOUD_WRITES ?? "enabled",
+    },
   });
 }
 
