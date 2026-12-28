@@ -364,7 +364,6 @@ export function planSchedule(
     const accountKeys = orderedPool.map((account) => account.id ?? account.name);
     const repostAccounts = new Set(accountKeys.slice(0, repostCount));
     const likeAccounts = new Set(accountKeys.slice(0, likeCount));
-    const commentAccounts = new Set(accountKeys.slice(0, commentCount));
     const followAccounts = new Set(accountKeys.slice(0, followCount));
 
     const maxActiveCount = Math.max(repostCount, likeCount, commentCount, followCount);
@@ -397,6 +396,21 @@ export function planSchedule(
 
     const offsets = timing.duration ? randomOffsets(scheduledAccounts.length, timing.duration * 60_000, rng) : null;
     let commentCounter = 0;
+
+    // A comment goes out together with that account's repost and like. Commenters are
+    // spread along the timeline, preferring accounts that also repost or like.
+    const engaged = (account: Account) => repostAccounts.has(account.id ?? account.name) || likeAccounts.has(account.id ?? account.name);
+    const spread = (list: Account[], count: number) => Array.from({ length: count }, (_, index) => {
+      const start = Math.floor((index * list.length) / count);
+      const end = Math.floor(((index + 1) * list.length) / count);
+      return list[start + Math.floor(rng() * (end - start))];
+    });
+    const engagedSlots = scheduledAccounts.filter(engaged);
+    const engagedCount = Math.min(commentCount, engagedSlots.length);
+    const commentAccounts = new Set([
+      ...spread(engagedSlots, engagedCount),
+      ...spread(scheduledAccounts.filter((account) => !engaged(account)), commentCount - engagedCount),
+    ].map((account) => account.id ?? account.name));
     for (let slotIndex = 0; slotIndex < scheduledAccounts.length; slotIndex += 1) {
       const account = scheduledAccounts[slotIndex];
       const jitterSeconds = slotIndex === 0 ? 0 : Math.floor(rng() * Math.min(45, Math.max(1, eff.accountGap * 45)));
@@ -436,7 +450,7 @@ export function planSchedule(
       if (likeAccounts.has(accountId)) {
         planned.push({ ...common, id: `${pair}-like`, kind: "Like" });
       }
-      if (!offsets && commentAccounts.has(accountId)) {
+      if (commentAccounts.has(accountId)) {
         const comment = commentLines[commentCounter];
         commentCounter += 1;
         if (comment) {
@@ -457,32 +471,6 @@ export function planSchedule(
           });
         }
       }
-    }
-
-    // With a duration, comments get their own random times across the whole window
-    // instead of firing together with the reposts. Commenters are picked at random
-    // from accounts that also repost or like the track; others only fill a shortfall.
-    if (timing.duration && commentCount) {
-      const engaged = (account: Account) => repostAccounts.has(account.id ?? account.name) || likeAccounts.has(account.id ?? account.name);
-      const commenters = [
-        ...shuffleWithRng(orderedPool.filter(engaged), rng),
-        ...shuffleWithRng(orderedPool.filter((account) => !engaged(account)), rng),
-      ].slice(0, commentCount);
-      const commentOffsets = randomOffsets(commentCount, timing.duration * 60_000, rng);
-      commenters.forEach((account, index) => {
-        planned.push({
-          track: track.title,
-          url: track.url,
-          account: account.name,
-          accountId: account.id ?? account.name,
-          trackUrn: trackKey,
-          at: trackStart.plus({ milliseconds: commentOffsets[index] }).toUTC().toISO()!,
-          status: "Planned",
-          id: `${trackIndex}-${index}-comment`,
-          kind: "Comment",
-          comment: commentLines[index],
-        });
-      });
     }
   }
 

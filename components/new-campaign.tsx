@@ -344,7 +344,7 @@ function EngagementFields({ engagement, targets, onChange }: { engagement: Engag
             });
           }}
         />
-        <small className="comment-pool-hint">Each line is posted by 1 SoundCloud account (up to {maxComments}), at random times spread across your finish window.</small>
+        <small className="comment-pool-hint">Each line is posted by 1 SoundCloud account (up to {maxComments}), at the same time as that account&apos;s repost and like.</small>
       </div>}
       <label className="dedupe-option"><input type="checkbox" disabled={!engagement.repost} checked={engagement.removeDuplicates} aria-describedby={helpId} onChange={(event) => onChange({ removeDuplicates: event.target.checked })} /> Remove duplicates</label>
       <small id={helpId}>Skip a repost if this account already reposted the track in a previous schedule, even if it was later removed.</small>
