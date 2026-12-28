@@ -334,10 +334,12 @@ details.more summary { cursor: pointer; font-weight: 500; color: var(--accent); 
 .warning { color: #7a5300; background: #fdefc8; border-radius: 8px; padding: 10px 12px; font-size: 13px; }
 
 /* campaigns */
-.campaign-row { width: 100%; display: grid; grid-template-columns: minmax(0,1fr) minmax(140px,240px) auto; gap: 16px; align-items: center; text-align: left; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--text); }
+.campaign-row { width: 100%; display: grid; grid-template-columns: minmax(0,1fr) minmax(280px,420px) auto; gap: 16px; align-items: center; text-align: left; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--text); }
 .campaign-row:hover { border-color: var(--accent); }
 .campaign-row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .campaign-row small { display: block; color: var(--muted); }
+.row-counts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; margin-top: 5px; }
+.row-counts b { color: var(--text); font-weight: 600; }
 
 /* calendar */
 .calendar-filters { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: end; gap: 10px; margin-bottom: 16px; }

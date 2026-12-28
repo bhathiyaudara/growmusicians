@@ -61,13 +61,27 @@ export function groupCampaigns(actions: Action[]): Campaign[] {
 
 const percent = ({ done, total }: { done: number; total: number }) => (total ? Math.round((done / total) * 100) : 0);
 
-function Progress({ campaign }: { campaign: Campaign }) {
+function tally(items: Action[], kind: Action["kind"]) {
+  const list = items.filter((item) => item.kind === kind && item.status !== "Cancelled");
+  return { done: list.filter((item) => item.status === "Completed").length, total: list.length };
+}
+
+const rowKinds = [["Repost", "Reposts"], ["Like", "Likes"], ["Comment", "Comments"], ["Follow", "Follows"]] as const;
+
+function Progress({ campaign, breakdown = false }: { campaign: Campaign; breakdown?: boolean }) {
   const pct = percent(campaign);
   return <span>
     <span className="campaign-progress-track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} style={{ display: "block" }}>
       <span className="campaign-progress-fill" style={{ width: `${pct}%`, display: "block" }} />
     </span>
-    <small>{campaign.done} of {campaign.total} done ({pct}%)</small>
+    {breakdown
+      ? <span className="row-counts">
+          {rowKinds.map(([kind, label]) => {
+            const { done, total } = tally(campaign.items, kind);
+            return <small key={kind}>{label} <b>{total ? `${done}/${total}` : "–"}</b></small>;
+          })}
+        </span>
+      : <small>{campaign.done} of {campaign.total} done ({pct}%)</small>}
   </span>;
 }
 
@@ -127,7 +141,7 @@ export default function Campaigns({ actions, accounts, timeZone, onCancel, onRef
     <div className="account-list">
       {paged.items.map((campaign) => <button key={campaign.key} type="button" className="campaign-row" onClick={() => show(campaign.key)}>
         <span style={{ minWidth: 0 }}><strong>{campaign.title}</strong><small>{campaign.running ? "Ends" : "Ended"} {formatTime(campaign.lastAt, timeZone)}</small></span>
-        <Progress campaign={campaign} />
+        <Progress campaign={campaign} breakdown />
         <span className={campaign.failed ? "pill admin-pill-warn" : campaign.running ? "pill" : "pill admin-pill-accent"}>{campaign.failed ? `${campaign.failed} failed` : campaign.running ? "Running" : "Completed"}</span>
       </button>)}
       {!list.length && <div className="empty compact"><BarChart3 size={22} /><strong>{query ? "No campaign matches your search" : `No ${tab} campaigns`}</strong></div>}
@@ -178,9 +192,9 @@ function Detail({ campaign, accounts, timeZone, onCancel, onRefresh, busy, onBac
       <Progress campaign={campaign} />
       <div className="admin-stats">
         {kinds.map((kind) => {
-          const items = campaign.items.filter((item) => item.kind === kind && item.status !== "Cancelled");
-          if (!items.length) return null;
-          return <div key={kind} className="admin-quota-item"><span>{kind}s done</span><strong>{items.filter((item) => item.status === "Completed").length} / {items.length}</strong></div>;
+          const { done, total } = tally(campaign.items, kind);
+          if (!total) return null;
+          return <div key={kind} className="admin-quota-item"><span>{kind}s done</span><strong>{done} / {total}</strong></div>;
         })}
       </div>
       {(campaign.failed > 0 || campaign.skipped > 0) && <p className="warning">{campaign.failed} failed, {campaign.skipped} skipped.{" "}
