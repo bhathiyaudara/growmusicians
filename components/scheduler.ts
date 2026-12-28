@@ -479,9 +479,10 @@ export function planSchedule(
 
 type RepostKey = { accountId?: string; trackUrn?: string };
 
-export function applyRepostHistory(plan: Action[], previous: RepostKey[]): Action[] {
+export function applyRepostHistory(plan: Action[], previous: RepostKey[], liked: RepostKey[] = []): Action[] {
   const key = ({ accountId, trackUrn }: RepostKey) => JSON.stringify([accountId, trackUrn]);
   const completed = new Set(previous.map(key));
+  const alreadyLiked = new Set(liked.map(key));
   const skippedPairs = new Set(
     plan
       .filter((action) => action.kind === "Repost" && action.removeDuplicates !== false && completed.has(key(action)))
@@ -491,6 +492,10 @@ export function applyRepostHistory(plan: Action[], previous: RepostKey[]): Actio
     const pairKey = key(action);
     if (action.kind === "Repost" && action.removeDuplicates !== false && completed.has(pairKey)) {
       return [{ ...action, status: "Skipped", error: "This account reposted the track in a previous schedule." }];
+    }
+    // A like stays on the song, so it is never scheduled a second time.
+    if (action.kind === "Like" && alreadyLiked.has(pairKey)) {
+      return [{ ...action, status: "Skipped", error: "This account already liked the track in a previous schedule." }];
     }
     if (action.kind === "Unrepost" && skippedPairs.has(pairKey)) {
       return [];

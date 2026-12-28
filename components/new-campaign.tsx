@@ -89,10 +89,14 @@ export default function NewCampaign({ live, accounts, actions, timeZone, onChang
     () => actions.filter(({ kind, status, accountId, trackUrn }) => kind === "Repost" && status === "Completed" && accountId && trackUrn),
     [actions],
   );
+  const likeHistory = useMemo(
+    () => actions.filter(({ kind, status, accountId, trackUrn }) => kind === "Like" && status === "Completed" && accountId && trackUrn),
+    [actions],
+  );
   const preview = useMemo(() => {
     const plan = planSchedule(tracks, targets, timing, accounts);
-    return engagement.removeDuplicates ? applyRepostHistory(plan, history) : plan;
-  }, [tracks, targets, timing, accounts, engagement.removeDuplicates, history]);
+    return applyRepostHistory(plan, engagement.removeDuplicates ? history : [], likeHistory);
+  }, [tracks, targets, timing, accounts, engagement.removeDuplicates, history, likeHistory]);
   const planned = preview.filter(({ status }) => status === "Planned");
 
   const overLimit = (["Repost", "Like"] as const).filter((kind) => {

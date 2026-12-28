@@ -242,12 +242,12 @@ export async function POST(request: Request) {
         const checkDuplicates = effectiveTracks.some(({ eff }) => eff.engagement.repost && eff.engagement.removeDuplicates);
         const { planned, skipped } = await db.$transaction(async (tx) => {
           const selectedIdByUrn = new Map(found.map(({ urn, id }) => [urn, id]));
-          const past = checkDuplicates ? await tx.scheduledAction.findMany({
-            where: { account: { urn: { in: found.map(({ urn }) => urn) } }, trackUrn: { in: tracks.map(({ urn }) => urn) }, kind: "Repost", status: "Completed" },
-            select: { trackUrn: true, account: { select: { urn: true } } },
-          }) : [];
-          const history = past.map(({ trackUrn, account }) => ({ accountId: selectedIdByUrn.get(account.urn), trackUrn }));
-          const batch = applyRepostHistory(plan, history).filter(({ kind }) => kind !== "Unrepost").map((action) => ({
+          const past = await tx.scheduledAction.findMany({
+            where: { account: { urn: { in: found.map(({ urn }) => urn) } }, trackUrn: { in: tracks.map(({ urn }) => urn) }, kind: { in: ["Repost", "Like"] }, status: "Completed" },
+            select: { kind: true, trackUrn: true, account: { select: { urn: true } } },
+          });
+          const done = (wanted: "Repost" | "Like") => past.filter(({ kind }) => kind === wanted).map(({ trackUrn, account }) => ({ accountId: selectedIdByUrn.get(account.urn), trackUrn }));
+          const batch = applyRepostHistory(plan, checkDuplicates ? done("Repost") : [], done("Like")).filter(({ kind }) => kind !== "Unrepost").map((action) => ({
             accountId: action.accountId!, trackUrn: action.trackUrn!, track: action.track, url: action.url,
             kind: action.kind, at: action.at, dueAt: action.at, status: action.status, error: action.error,
             targetUrn: action.targetUrn, comment: action.comment,
