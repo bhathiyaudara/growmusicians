@@ -38,14 +38,17 @@ export class SoundCloudError extends Error {
 
 /** The reason SoundCloud gives in an error response, shortened for the action log. */
 export function errorDetail(text: string) {
+  let messages: string[] = [];
   try {
     const data = JSON.parse(text);
     const list = Array.isArray(data?.errors) ? data.errors.map((item: { error_message?: unknown }) => item?.error_message) : [];
-    const messages = [data?.message, data?.error, ...list].filter((value): value is string => typeof value === "string" && value.trim() !== "");
-    return [...new Set(messages)].join("; ").slice(0, 200) || undefined;
+    messages = [data?.message, data?.error, ...list].filter((value): value is string => typeof value === "string" && value.trim() !== "");
   } catch {
-    return undefined;
+    // Not JSON: fall through to the raw reply.
   }
+  // An unfamiliar reply is still shown, so a failure can be diagnosed from the log.
+  const raw = text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  return ([...new Set(messages)].join("; ") || raw || "no reason given").slice(0, 200);
 }
 
 function retryDate(headers: Headers) {
