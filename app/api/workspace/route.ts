@@ -104,7 +104,7 @@ export async function GET() {
   const isAdmin = Boolean(user?.isAdmin);
   const [rawAccountsAll, actions, templates] = await Promise.all([
     db.connectedSoundCloudAccount.findMany({ where: isAdmin ? { access: { not: null } } : { ownerId, access: { not: null } }, select: { id: true, urn: true, ownerId: true, name: true, followers: true, avatar: true, expiresAt: true, updatedAt: true }, orderBy: [{ updatedAt: "desc" }, { name: "asc" }] }),
-    db.scheduledAction.findMany({ where: isAdmin ? undefined : { account: { ownerId } }, include: { account: { select: { name: true } } }, orderBy: { id: "desc" } }),
+    db.scheduledAction.findMany({ where: isAdmin ? undefined : { account: { ownerId } }, include: { account: { select: { name: true, urn: true } } }, orderBy: { id: "desc" } }),
     db.autoTemplate.findMany({ where: { ownerId }, select: { name: true, accountGap: true, trackGap: true, removeAfter: true }, orderBy: { name: "asc" } }),
   ]);
   const rawAccountsMap = new Map<string, (typeof rawAccountsAll)[number]>();
@@ -115,6 +115,7 @@ export async function GET() {
     }
   }
   const rawAccounts = [...rawAccountsMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const shownIdByUrn = new Map(rawAccounts.map(({ urn, id }) => [urn, id]));
   const accounts = rawAccounts.map(({ id, name, followers, avatar, updatedAt }) => ({ id, name, followers, avatar, updatedAt }));
   const profile = {
     id: ownerId,
@@ -129,7 +130,7 @@ export async function GET() {
     country: user?.country ?? "Sri Lanka",
     marketingEmails: user?.marketingEmails ?? false,
   };
-  return Response.json({ accounts, actions: actions.map((action) => ({ id: action.id, track: action.track, account: action.account.name, url: action.url, kind: action.kind, at: action.at, status: action.status, error: action.error, executedAt: action.executedAt, dueAt: action.dueAt, accountId: action.accountId, trackUrn: action.trackUrn, comment: action.comment })), templates, profile });
+  return Response.json({ accounts, actions: actions.map((action) => ({ id: action.id, track: action.track, account: action.account.name, url: action.url, kind: action.kind, at: action.at, status: action.status, error: action.error, executedAt: action.executedAt, dueAt: action.dueAt, accountId: shownIdByUrn.get(action.account.urn) ?? action.accountId, trackUrn: action.trackUrn, comment: action.comment })), templates, profile });
 }
 
 export async function POST(request: Request) {
@@ -239,11 +240,12 @@ export async function POST(request: Request) {
         if (!plan.length) return fail("Select at least one action and a valid start time.");
         const checkDuplicates = effectiveTracks.some(({ eff }) => eff.engagement.repost && eff.engagement.removeDuplicates);
         const { planned, skipped } = await db.$transaction(async (tx) => {
-          const history = checkDuplicates ? await tx.scheduledAction.findMany({
-            where: { accountId: { in: allIds }, trackUrn: { in: tracks.map(({ urn }) => urn) }, kind: "Repost", status: "Completed" },
-            select: { accountId: true, trackUrn: true },
-            distinct: ["accountId", "trackUrn"],
+          const selectedIdByUrn = new Map(found.map(({ urn, id }) => [urn, id]));
+          const past = checkDuplicates ? await tx.scheduledAction.findMany({
+            where: { account: { urn: { in: found.map(({ urn }) => urn) } }, trackUrn: { in: tracks.map(({ urn }) => urn) }, kind: "Repost", status: "Completed" },
+            select: { trackUrn: true, account: { select: { urn: true } } },
           }) : [];
+          const history = past.map(({ trackUrn, account }) => ({ accountId: selectedIdByUrn.get(account.urn), trackUrn }));
           const batch = applyRepostHistory(plan, history).filter(({ kind }) => kind !== "Unrepost").map((action) => ({
             accountId: action.accountId!, trackUrn: action.trackUrn!, track: action.track, url: action.url,
             kind: action.kind, at: action.at, dueAt: action.at, status: action.status, error: action.error,

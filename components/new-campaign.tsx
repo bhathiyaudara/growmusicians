@@ -5,7 +5,7 @@ import { ArrowLeft, ArrowRight, Check } from "lucide-react";
 import { DateTime } from "luxon";
 import { Button } from "./button";
 import { Avatar, filterByName, Pager, usePaged } from "./lists";
-import { applyRepostHistory, defaultEngagement, formatTime, localTimeFormat, planSchedule, resolveScheduleStart, type Account, type Action, type Engagement, type Timing, type Track } from "./scheduler";
+import { applyRepostHistory, defaultEngagement, formatTime, getTrackKey, localTimeFormat, planSchedule, resolveScheduleStart, type Account, type Action, type Engagement, type Timing, type Track } from "./scheduler";
 import { ActionTable, TimeZoneSelect } from "./shared";
 import TrackPicker from "./track-picker";
 
@@ -73,7 +73,14 @@ export default function NewCampaign({ live, accounts, actions, timeZone, onChang
 
   const startText = pick === null ? custom : DateTime.fromMillis(now + pick * 60_000, { zone: timeZone }).toFormat(localTimeFormat);
   const byKey = useMemo(() => new Map(accounts.map((account) => [account.id ?? account.name, account])), [accounts]);
-  const targets = useMemo(() => selected.flatMap((key) => byKey.get(key) ?? []), [selected, byKey]);
+  // Accounts that already reposted this song, or are scheduled to, are left out while "Remove duplicates" is on.
+  const songKey = tracks[0] ? getTrackKey(tracks[0]) : null;
+  const reposted = useMemo(() => new Set(songKey && engagement.repost && engagement.removeDuplicates
+    ? actions.filter(({ kind, status, trackUrn }) => kind === "Repost" && trackUrn === songKey && (status === "Completed" || status === "Planned" || status === "Running")).map(({ accountId }) => accountId)
+    : []), [actions, songKey, engagement.repost, engagement.removeDuplicates]);
+  const eligible = useMemo(() => accounts.filter(({ id, name }) => !reposted.has(id ?? name)), [accounts, reposted]);
+  const hiddenCount = accounts.length - eligible.length;
+  const targets = useMemo(() => selected.filter((key) => !reposted.has(key)).flatMap((key) => byKey.get(key) ?? []), [selected, byKey, reposted]);
   const timing: Timing = useMemo(
     () => ({ start: startText, timeZone, accountGap: 60, trackGap: 60, duration, removeAfter, engagement }),
     [startText, timeZone, duration, removeAfter, engagement],
@@ -97,7 +104,7 @@ export default function NewCampaign({ live, accounts, actions, timeZone, onChang
     return busiestDay(times) > dailyPlatformLimit;
   });
 
-  const matches = filterByName(accounts, search);
+  const matches = filterByName(eligible, search);
   const paged = usePaged(matches);
 
   function change<T>(setter: (value: T) => void) {
@@ -175,12 +182,13 @@ export default function NewCampaign({ live, accounts, actions, timeZone, onChang
       {step === 1 && <section className="panel standalone">
         <h2>Select accounts</h2>
         <div className="account-select-bar">
-          <span>{targets.length} of {accounts.length} selected</span>
+          <span>{targets.length} of {eligible.length} selected</span>
           <div className="account-controls">
-            <Button className="secondary" disabled={!accounts.length || targets.length === accounts.length} onClick={() => change(setSelected)(accounts.map(({ id, name }) => id ?? name))}>Select all {accounts.length}</Button>
+            <Button className="secondary" disabled={!eligible.length || targets.length === eligible.length} onClick={() => change(setSelected)(eligible.map(({ id, name }) => id ?? name))}>Select all {eligible.length}</Button>
             <Button className="secondary" disabled={!targets.length} onClick={() => change(setSelected)([])}>Clear</Button>
           </div>
         </div>
+        {hiddenCount > 0 && <p className="warning">{hiddenCount} {hiddenCount === 1 ? "account is" : "accounts are"} hidden because {hiddenCount === 1 ? "it" : "they"} already reposted this song or {hiddenCount === 1 ? "is" : "are"} scheduled to.</p>}
         <input type="search" className="list-search" placeholder="Search accounts by name" aria-label="Search accounts by name" value={search} onChange={(event) => { setSearch(event.target.value); paged.setPage(1); }} />
         <div className="account-list">
           {paged.items.map((account) => {
@@ -191,7 +199,7 @@ export default function NewCampaign({ live, accounts, actions, timeZone, onChang
               <input type="checkbox" checked={selected.includes(key)} onChange={(event) => toggle(key, event.target.checked)} />
             </label>;
           })}
-          {!matches.length && <p>{accounts.length ? "No account matches that name." : "Connect a SoundCloud account first."}</p>}
+          {!matches.length && <p>{!accounts.length ? "Connect a SoundCloud account first." : !eligible.length ? "Every account has already reposted this song." : "No account matches that name."}</p>}
         </div>
         <Pager {...paged} />
       </section>}
