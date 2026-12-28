@@ -56,6 +56,7 @@ const userInput = z.discriminatedUnion("op", [
     }),
   }),
   z.object({ op: z.literal("cancel"), id: z.string() }),
+  z.object({ op: z.literal("retry"), id: z.string() }),
   z.object({ op: z.literal("refresh"), id: z.string() }),
   z.object({ op: z.literal("sync-accounts") }),
   z.object({ op: z.literal("disconnect"), id: z.string() }),
@@ -292,6 +293,38 @@ export async function POST(request: Request) {
           const changed = await tx.scheduledAction.updateMany({ where: isAdmin ? { id: payload.id, status: "Planned" } : { id: payload.id, account: { ownerId }, status: "Planned" }, data: { status: "Cancelled" } });
           if (changed.count) await tx.scheduledAction.updateMany({ where: { parentId: payload.id, status: "Planned" }, data: { status: "Cancelled" } });
         });
+        return Response.json({ ok: true });
+      }
+      case "retry": {
+        const now = new Date();
+        const rows = await db.$transaction(async (tx) => {
+          // Only a failed action can be retried, so a double click queues it once.
+          const changed = await tx.scheduledAction.updateMany({
+            where: { id: payload.id, status: "Failed", account: isAdmin ? { access: { not: null } } : { ownerId, access: { not: null } } },
+            data: { status: "Planned", at: now, dueAt: now, startedAt: null, error: null },
+          });
+          if (!changed.count) return [];
+          const action = await tx.scheduledAction.findUniqueOrThrow({ where: { id: payload.id }, select: { id: true, dueAt: true, removeAfter: true } });
+          if (!action.removeAfter) return [action];
+          // A retried repost gets its auto-unrepost back.
+          const at = new Date(now.getTime() + action.removeAfter * 3600000);
+          const children = await tx.scheduledAction.updateManyAndReturn({
+            where: { parentId: action.id, status: { in: ["Planned", "Skipped"] } },
+            data: { status: "Planned", at, dueAt: at, error: null },
+            select: { id: true, dueAt: true },
+          });
+          return [action, ...children];
+        });
+        if (!rows.length) return fail("This action cannot be retried. Check that the account is still connected.", 409);
+        if (process.env.VERCEL_ENV === "production" || process.env.WORKFLOW_SCHEDULER === "enabled") {
+          try {
+            await Promise.all(rows.map(({ id, dueAt }) => startWorkflow(runScheduledActions, [[id], dueAt.getTime()])));
+          } catch (error) {
+            console.error("Could not start scheduled actions workflow", error instanceof Error ? error.name : "Unknown");
+            await db.scheduledAction.updateMany({ where: { id: payload.id, status: "Planned" }, data: { status: "Failed", error: "Retry could not be started." } });
+            throw new ScheduleStartError();
+          }
+        }
         return Response.json({ ok: true });
       }
       case "sync-accounts": {

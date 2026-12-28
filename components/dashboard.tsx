@@ -254,6 +254,19 @@ export default function Dashboard({ live = false, initialView = "Create schedule
     setActions((current) => current.map((item) => [action.id, relatedId].includes(item.id) ? { ...item, status: "Cancelled" } : item));
   }
 
+  async function retry(action: Action) {
+    if (action.error?.includes("outcome is uncertain") && !window.confirm(`It may already have gone through. Check ${action.account} on SoundCloud first. Retry anyway?`)) return;
+    if (live) {
+      await run(async () => {
+        await workspaceRequest({ op: "retry", id: action.id });
+        await refreshWorkspace();
+        setMessage("Retry queued. Press Refresh in a moment to see the result.");
+      });
+      return;
+    }
+    setActions((current) => current.map((item) => item.id === action.id ? { ...item, status: "Planned", at: new Date().toISOString(), error: null } : item));
+  }
+
   async function manageAccount(op: "refresh" | "disconnect", id?: string) {
     if (!id || (op === "disconnect" && !window.confirm("Disconnect this account and cancel its pending actions?"))) return;
     await run(async () => {
@@ -421,7 +434,7 @@ export default function Dashboard({ live = false, initialView = "Create schedule
         {(!live || workspaceLoaded) && activeView === "Calendar" && <section className="panel standalone"><Calendar actions={actions} timeZone={timeZone} onChangeTimeZone={changeTimeZone} /></section>}
         {(!live || workspaceLoaded) && activeView === "Campaigns" && <>
           {message && <p className="feedback" role="status">{message}</p>}
-          <CampaignResults actions={actions} accounts={available} timeZone={timeZone} onCancel={cancel} onRefresh={live ? () => { void run(refreshWorkspace); } : undefined} busy={busy} />
+          <CampaignResults actions={actions} accounts={available} timeZone={timeZone} onCancel={cancel} onRetry={retry} onRefresh={live ? () => { void run(refreshWorkspace); } : undefined} busy={busy} />
         </>}
         {(!live || workspaceLoaded) && activeView === "Action log" && <section className="panel standalone"><div className="section-title"><h2>Schedule proof</h2><div className="log-controls"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /><Button className="secondary" disabled={!actions.length} onClick={exportCsv}><ArrowDownToLine size={16} /> Export CSV</Button></div></div>
           {message && <p className="feedback" role="status">{message}</p>}

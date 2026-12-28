@@ -11,6 +11,7 @@ type Props = {
   accounts: Account[];
   timeZone: string;
   onCancel: (action: Action) => void;
+  onRetry: (action: Action) => void;
   onRefresh?: () => void;
   busy?: boolean;
 };
@@ -102,7 +103,7 @@ function exportCsv(items: Action[], timeZone: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export default function Campaigns({ actions, accounts, timeZone, onCancel, onRefresh, busy = false }: Props) {
+export default function Campaigns({ actions, accounts, timeZone, onCancel, onRetry, onRefresh, busy = false }: Props) {
   const [tab, setTab] = useState<"running" | "completed">("running");
   const [search, setSearch] = useState("");
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -127,7 +128,7 @@ export default function Campaigns({ actions, accounts, timeZone, onCancel, onRef
     window.scrollTo(0, 0);
   }
 
-  if (open) return <Detail campaign={open} accounts={accounts} timeZone={timeZone} onCancel={onCancel} onRefresh={onRefresh} busy={busy} onBack={() => setOpenKey(null)} />;
+  if (open) return <Detail campaign={open} accounts={accounts} timeZone={timeZone} onCancel={onCancel} onRetry={onRetry} onRefresh={onRefresh} busy={busy} onBack={() => setOpenKey(null)} />;
 
   return <section className="panel standalone">
     <div className="section-title" style={{ flexWrap: "wrap" }}>
@@ -152,7 +153,7 @@ export default function Campaigns({ actions, accounts, timeZone, onCancel, onRef
 
 const kinds = ["Repost", "Like", "Comment", "Follow", "Unrepost"] as const;
 
-function Detail({ campaign, accounts, timeZone, onCancel, onRefresh, busy, onBack }: Omit<Props, "actions"> & { campaign: Campaign; onBack: () => void }) {
+function Detail({ campaign, accounts, timeZone, onCancel, onRetry, onRefresh, busy, onBack }: Omit<Props, "actions"> & { campaign: Campaign; onBack: () => void }) {
   const [search, setSearch] = useState("");
   const [problemsOnly, setProblemsOnly] = useState(false);
   const directory = useMemo(() => new Map(accounts.map((account) => [account.id ?? account.name, account])), [accounts]);
@@ -215,7 +216,7 @@ function Detail({ campaign, accounts, timeZone, onCancel, onRefresh, busy, onBac
               <td style={{ width: "22%" }}>{item.kind}{item.comment && <small className="outcome action-comment">{item.comment}</small>}</td>
               <td>{item.executedAt ? `Done ${formatTime(item.executedAt, timeZone)}` : formatTime(item.at, timeZone)}{item.error && <small className="campaign-chip-error" style={{ display: "block" }}>{item.error}</small>}</td>
               <td style={{ width: "18%" }}><span className={`pill ${item.status === "Completed" ? "admin-pill-accent" : item.status === "Failed" ? "admin-pill-warn" : ""}`}>{item.status}</span></td>
-              <td style={{ width: "10%" }}>{item.status === "Planned" && <Button className="text-button" disabled={busy} onClick={() => onCancel(item)}>Cancel</Button>}</td>
+              <td style={{ width: "10%" }}>{item.status === "Planned" && <Button className="text-button" disabled={busy} onClick={() => onCancel(item)}>Cancel</Button>}{item.status === "Failed" && <Button className="secondary" disabled={busy} onClick={() => onRetry(item)}><RefreshCw size={14} /> Retry</Button>}</td>
             </tr>)}
           </tbody></table></div>
         </div>)}
