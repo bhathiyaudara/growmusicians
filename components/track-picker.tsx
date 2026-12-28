@@ -5,7 +5,7 @@ import { ArrowRight, Music2, Plus, Search, X } from "lucide-react";
 import { Button } from "./button";
 import { examples, normalizeTrackLink, parseTrack, type Track } from "./scheduler";
 
-const maximumTracks = 15;
+const maximumTracks = 1;
 const urlPrefix = /^(?:https?:\/\/|(?:www\.|on\.)?soundcloud\.com(?:\/|$))/i;
 
 type Lookup = { op: "import"; urls: string[] } | { op: "search-tracks"; query: string };
@@ -18,7 +18,7 @@ function parseLookup(query: string): Lookup | string | null {
     const urls = parts.map(normalizeTrackLink);
     if (urls.some((url) => url === null)) return "Enter a public SoundCloud track link or paste one link per line.";
     const unique = [...new Set(urls.filter((url) => url !== null))];
-    return unique.length <= maximumTracks ? { op: "import", urls: unique } : "Look up to 15 tracks at a time.";
+    return unique.length <= maximumTracks ? { op: "import", urls: unique } : "Paste one song link. Each campaign has one song.";
   }
   if (query.length < 3) return "Type at least 3 characters to search.";
   return query.length <= 160 ? { op: "search-tracks", query } : "Use up to 160 characters for a search.";
@@ -110,12 +110,12 @@ export default function TrackPicker({ live, tracks, onChange }: { live: boolean;
         return <li key={key}><TrackIdentity track={track} /><Button className="secondary" aria-label={added ? `${track.title} added` : `Add ${track.title}`} disabled={added || remaining <= 0} onClick={() => add([track])}>{added ? "Added" : "Add"}</Button></li>;
       })}</ul>
     </section>}
-    <div className="track-label"><strong>Track list</strong><span>{tracks.length} / {maximumTracks} tracks</span></div>
+    <div className="track-label"><strong>Selected song</strong><span>One song per campaign</span></div>
     {tracks.length ? <ul className="track-list">{tracks.map((track) => <li key={track.urn ?? track.url}>
       <TrackIdentity track={track} /><Button className="icon-button" aria-label={`Remove ${track.title}`} onClick={() => onChange(tracks.filter((item) => item !== track))}><X size={16} /></Button>
     </li>)}</ul> : <div className="empty">
-      <span className="empty-icon"><Music2 size={22} /></span><strong>No tracks added yet</strong>
-      <span>{live ? "Select tracks from the results to add them to your schedule." : "Add a link above or try the workflow with a sample."}</span>
+      <span className="empty-icon"><Music2 size={22} /></span><strong>No song added yet</strong>
+      <span>{live ? "Paste a link or search, then press Add." : "Add a link above or try the workflow with a sample."}</span>
       {!live && <Button className="text-button" onClick={() => onChange(examples)}>Use sample track <ArrowRight size={14} /></Button>}
     </div>}
   </>;

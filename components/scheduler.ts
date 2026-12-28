@@ -30,6 +30,8 @@ export type Timing = {
   startOffset?: number;
   accountGap: number;
   trackGap: number;
+  /** Minutes the campaign should finish within. Replaces accountGap spacing when set. */
+  duration?: number;
   removeAfter: number;
   engagement?: Engagement;
   trackSettings?: Record<string, TrackScheduleSettings>;
@@ -260,6 +262,21 @@ function distributeAccountsAcrossSlots(
   return result;
 }
 
+/**
+ * Uneven random offsets (ms) that keep the given order and stay inside the window.
+ * Each gap is between 0.35x and 1.65x the others' weight, so times never repeat on
+ * a fixed beat but also never bunch up in one corner of the window.
+ */
+export function randomOffsets(count: number, durationMs: number, rng: () => number): number[] {
+  const weights = Array.from({ length: count + 1 }, () => 0.35 + rng() * 1.3);
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  let used = 0;
+  return weights.slice(0, count).map((weight) => {
+    used += weight;
+    return Math.floor((used / total) * durationMs);
+  });
+}
+
 export function planSchedule(
   tracks: Track[],
   targets: Account[],
@@ -267,6 +284,7 @@ export function planSchedule(
   allAccounts: Account[] = targets,
 ): Action[] {
   if (!Number.isInteger(timing.trackGap) || timing.trackGap < 1 || timing.trackGap > 10080) return [];
+  if (timing.duration !== undefined && (!Number.isInteger(timing.duration) || timing.duration < 10 || timing.duration > 43200)) return [];
   const defaultAccountKeys = targets.map((account) => account.id ?? account.name);
   const allByKey = new Map(allAccounts.map((account) => [account.id ?? account.name, account]));
   const needsGlobalStart = tracks.some((track) => !getEffectiveTrackSettings(track, timing, defaultAccountKeys).start);
@@ -353,7 +371,8 @@ export function planSchedule(
     const activeTrackTargets = orderedPool.slice(0, maxActiveCount);
     poolOffset += maxActiveCount;
 
-    nextBatchStart = trackStart.plus({
+    // With a duration, every track shares the same window.
+    nextBatchStart = timing.duration ? trackStart : trackStart.plus({
       minutes: eff.accountGap * Math.max(0, activeTrackTargets.length - 1) + timing.trackGap,
     });
 
@@ -362,6 +381,7 @@ export function planSchedule(
         trackKey,
         trackStart.toMillis(),
         eff.accountGap,
+        timing.duration ?? 0,
         repostCount,
         likeCount,
         commentCount,
@@ -375,11 +395,14 @@ export function planSchedule(
       rng,
     );
 
+    const offsets = timing.duration ? randomOffsets(scheduledAccounts.length, timing.duration * 60_000, rng) : null;
     let commentCounter = 0;
     for (let slotIndex = 0; slotIndex < scheduledAccounts.length; slotIndex += 1) {
       const account = scheduledAccounts[slotIndex];
       const jitterSeconds = slotIndex === 0 ? 0 : Math.floor(rng() * Math.min(45, Math.max(1, eff.accountGap * 45)));
-      const at = trackStart.plus({ minutes: slotIndex * eff.accountGap, seconds: jitterSeconds });
+      const at = offsets
+        ? trackStart.plus({ milliseconds: offsets[slotIndex] })
+        : trackStart.plus({ minutes: slotIndex * eff.accountGap, seconds: jitterSeconds });
       const pair = `${trackIndex}-${slotIndex}`;
       const accountId = account.id ?? account.name;
       const common = {

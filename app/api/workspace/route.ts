@@ -48,6 +48,7 @@ const userInput = z.discriminatedUnion("op", [
     accounts: z.array(z.string()).min(1).max(5000),
     timing: templateSettings.extend({
       start: z.string().max(40),
+      duration: z.number().int().min(10).max(43200).optional(),
       timeZone: z.string().max(100).refine(isTimeZone).optional(),
       startOffset: optOffset,
       engagement: engagement.optional(),

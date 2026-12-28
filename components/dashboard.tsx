@@ -1,26 +1,21 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
-import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, BarChart3, CalendarDays, Check, ChevronRight, ClipboardList, Clock3, Cloud, Headphones, ListChecks, Music2, Plus, RefreshCw, Repeat2, Settings2, Shield, Users, X } from "lucide-react";
-import { DateTime } from "luxon";
+import { useEffect, useRef, useState } from "react";
+import { ArrowDownToLine, AudioLines, BarChart3, CalendarDays, ChevronRight, ClipboardList, Cloud, Headphones, Plus, RefreshCw, Settings2, Shield, Users } from "lucide-react";
 import dynamic from "next/dynamic";
+import AccountManager from "./account-manager";
 import { Button } from "./button";
 import CampaignResults from "./campaign-results";
+import NewCampaign, { type CampaignRequest } from "./new-campaign";
+import { accounts, formatTime, isTimeZone, ZONE, type Action } from "./scheduler";
+import { ActionTable, TimeZoneSelect } from "./shared";
 import SuperAdminPanel from "./super-admin";
-import TrackPicker from "./track-picker";
-import { accounts, applyRepostHistory, defaultEngagement, formatTime, getEffectiveTrackSettings, getTrackKey, isTimeZone, localTimeFormat, planSchedule, resolveScheduleStart, scheduleStartOptions, ZONE, type Account, type Action, type Engagement, type Timing, type Track, type TrackScheduleSettings } from "./scheduler";
 
 const Calendar = dynamic(() => import("./schedule-calendar"), { ssr: false });
-const steps = [
-  { name: "Media", detail: "Add tracks", icon: Music2 },
-  { name: "Accounts", detail: "Select channels", icon: Users },
-  { name: "Settings", detail: "Timing and actions", icon: Settings2 },
-  { name: "Review", detail: "Confirm schedule", icon: ListChecks },
-];
 export const nav = [
   { name: "Create schedule", path: "/schedule", icon: Plus },
   { name: "Calendar", path: "/calendar", icon: CalendarDays },
-  { name: "Campaign results", path: "/campaigns", icon: BarChart3 },
+  { name: "Campaigns", path: "/campaigns", icon: BarChart3 },
   { name: "Action log", path: "/action-log", icon: ClipboardList },
   { name: "Accounts", path: "/accounts", icon: Users },
   { name: "Account settings", path: "/settings", icon: Settings2 },
@@ -34,7 +29,7 @@ export function viewFromSlug(slug?: string): View | null {
     case "calendar": return "Calendar";
     case "campaigns":
     case "campaign-results":
-      return "Campaign results";
+      return "Campaigns";
     case "action-log": return "Action log";
     case "accounts": return "Accounts";
     case "settings": return "Account settings";
@@ -74,17 +69,6 @@ const defaultProfile: UserProfile = {
 const profileStorageKey = "gm-profile-v1";
 const countries = ["Sri Lanka", "United States", "United Kingdom", "Canada", "Australia", "Germany", "France", "Netherlands", "India", "Japan", "Singapore", "United Arab Emirates", "Brazil", "South Africa"];
 const timeZoneKey = "gm-time-zone-v1";
-const availableTimeZones = Intl.supportedValuesOf?.("timeZone") ?? [
-  "Africa/Johannesburg", "America/Chicago", "America/Los_Angeles", "America/New_York", "America/Sao_Paulo",
-  "Asia/Colombo", "Asia/Dubai", "Asia/Kolkata", "Asia/Singapore", "Asia/Tokyo", "Australia/Sydney", "Europe/Berlin", "Europe/London",
-];
-const defaults = { start: "", accountGap: 60, trackGap: 60, removeAfter: 0 };
-
-function currentStart(zone: string) {
-  const now = DateTime.now().setZone(zone);
-  return { timeZone: zone, start: now.toFormat(localTimeFormat), startOffset: now.offset };
-}
-
 function getSaved<T,>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback; }
   catch { return fallback; }
@@ -99,12 +83,8 @@ async function workspaceRequest<T>(body?: object): Promise<T> {
 
 export default function Dashboard({ live = false, initialView = "Create schedule" }: { live?: boolean; initialView?: View }) {
   const [view, setView] = useState<View>(initialView);
-  const [step, setStep] = useState(0);
-  const [tracks, setTracks] = useState<Track[]>([]);
-  const [targetNames, setTargetNames] = useState<string[]>([]);
-  const [timing, setTiming] = useState<Timing>(defaults);
-  const [settingsMode, setSettingsMode] = useState<"all" | "track">("all");
-  const [activeTrackIndex, setActiveTrackIndex] = useState(0);
+  const [zone, setZone] = useState<string>(ZONE);
+  const lastLoad = useRef(0);
   const [actions, setActions] = useState<Action[]>([]);
   const [message, setMessage] = useState("");
   const [ready, setReady] = useState(false);
@@ -122,6 +102,7 @@ export default function Dashboard({ live = false, initialView = "Create schedule
 
   async function refreshWorkspace() {
     const result = await workspaceRequest<{ accounts: typeof accounts; actions: Action[]; profile?: UserProfile }>();
+    lastLoad.current = Date.now();
     setConnectedAccounts(result.accounts.map((account) => ({ ...account, initials: account.name.slice(0, 2).toUpperCase(), color: "violet" })));
     setActions(result.actions);
     if (result.profile) {
@@ -140,80 +121,7 @@ export default function Dashboard({ live = false, initialView = "Create schedule
     catch (error) { setMessage(error instanceof Error ? error.message : "Request failed."); }
     finally { setBusy(false); }
   }
-  const targets = available.filter(({ id, name }) => targetNames.includes(id ?? name));
-  const defaultAccountKeys = targets.map(({ id, name }) => id ?? name);
-  const engagement = timing.engagement ?? defaultEngagement;
-  const timeZone = timing.timeZone ?? ZONE;
-  const startOptions = step === 2 ? scheduleStartOptions(timing.start, timeZone) : [];
-  const start = resolveScheduleStart(timing);
-  const draftActions = planSchedule(tracks, targets, timing, available);
-  const anyRemoveDuplicates = tracks.some((track) => getEffectiveTrackSettings(track, timing, defaultAccountKeys).engagement.removeDuplicates);
-  const preview = anyRemoveDuplicates
-    ? applyRepostHistory(draftActions, actions.filter(({ kind, status, accountId, trackUrn }) => kind === "Repost" && status === "Completed" && accountId && trackUrn))
-    : draftActions;
-  const safeActiveTrackIndex = tracks.length ? Math.min(activeTrackIndex, tracks.length - 1) : 0;
-  const activeTrack = tracks[safeActiveTrackIndex];
-  const customTrackCount = tracks.filter((track) => getEffectiveTrackSettings(track, timing, defaultAccountKeys).custom).length;
-  const usedAccountsCount = step >= 2
-    ? new Set(tracks.flatMap((track) => getEffectiveTrackSettings(track, timing, defaultAccountKeys).accounts).filter((key) => available.some(({ id, name }) => (id ?? name) === key))).size
-    : targets.length;
-
-  function updateEngagement(update: Partial<Engagement>) {
-    setTiming((current) => ({ ...current, engagement: { ...defaultEngagement, ...current.engagement, ...update } }));
-  }
-
-  function updateTrackSettings(
-    track: Track,
-    updater: (current: ReturnType<typeof getEffectiveTrackSettings>) => Partial<TrackScheduleSettings>,
-  ) {
-    const key = getTrackKey(track);
-    setTiming((current) => {
-      const effective = getEffectiveTrackSettings(track, current, defaultAccountKeys);
-      const patch = updater(effective);
-      return {
-        ...current,
-        trackSettings: {
-          ...current.trackSettings,
-          [key]: {
-            start: effective.start,
-            startOffset: effective.startOffset,
-            accountGap: effective.accountGap,
-            removeAfter: effective.removeAfter,
-            accounts: effective.accounts,
-            engagement: effective.engagement,
-            ...patch,
-          },
-        },
-      };
-    });
-  }
-
-  function resetTrackSettings(track: Track) {
-    const key = getTrackKey(track);
-    setTiming((current) => {
-      if (!current.trackSettings) return current;
-      const nextSettings = { ...current.trackSettings };
-      delete nextSettings[key];
-      delete nextSettings[track.url];
-      return { ...current, trackSettings: nextSettings };
-    });
-    setMessage(`Reset "${track.title}" to default schedule settings.`);
-  }
-
-  function applyTrackSettingsToAll(track: Track) {
-    const eff = getEffectiveTrackSettings(track, timing, defaultAccountKeys);
-    setTargetNames(eff.accounts);
-    setTiming((current) => ({
-      ...current,
-      start: eff.start || current.start,
-      startOffset: eff.start ? eff.startOffset : current.startOffset,
-      accountGap: eff.accountGap,
-      removeAfter: eff.removeAfter,
-      engagement: eff.engagement,
-      trackSettings: {},
-    }));
-    setMessage(`Applied settings from "${track.title}" to all tracks.`);
-  }
+  const timeZone = zone;
 
   function navigateView(nextView: View, replace = false) {
     setView(nextView);
@@ -270,7 +178,7 @@ export default function Dashboard({ live = false, initialView = "Create schedule
     const savedZone = getSaved<string | null>(timeZoneKey, null);
     const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const timeZone = isTimeZone(savedZone) ? savedZone : isTimeZone(browserZone) ? browserZone : ZONE;
-    setTiming((current) => ({ ...current, ...currentStart(timeZone) }));
+    setZone(timeZone);
     setReady(true);
   }, [live, initialView]);
 
@@ -282,133 +190,40 @@ export default function Dashboard({ live = false, initialView = "Create schedule
     if (ready && !live) localStorage.setItem(profileStorageKey, JSON.stringify(profile));
   }, [profile, ready, live]);
 
-  function changeTimeZone(zone: string) {
-    if (!isTimeZone(zone)) return;
-    setTiming((current) => {
-      const converted = resolveScheduleStart(current)?.setZone(zone);
-      return { ...current, timeZone: zone, start: converted?.toFormat(localTimeFormat) ?? current.start, startOffset: converted?.offset };
-    });
-    try { localStorage.setItem(timeZoneKey, JSON.stringify(zone)); }
+  function changeTimeZone(next: string) {
+    if (!isTimeZone(next)) return;
+    setZone(next);
+    try { localStorage.setItem(timeZoneKey, JSON.stringify(next)); }
     catch { /* The selection still applies for this session. */ }
   }
 
-  function validateScheduleSettings(): string | null {
-    const entries = tracks.map((track, index) => ({
-      track,
-      index,
-      eff: getEffectiveTrackSettings(track, timing, defaultAccountKeys),
-    }));
-    const needsGlobalStart = entries.some(({ eff }) => !eff.start);
-    if (needsGlobalStart) {
-      if (!start) return "Choose a start time that exists in the selected time zone.";
-      if (start.toMillis() < Date.now() - 15 * 60_000) return "Choose the current time or a future start time and valid spacing.";
-    }
-    for (const { track, index, eff } of entries) {
-      const trackAccounts = available.filter(({ id, name }) => eff.accounts.includes(id ?? name));
-      if (!trackAccounts.length) {
-        if (settingsMode === "track") setActiveTrackIndex(index);
-        return `Choose at least one account for "${track.title}".`;
-      }
-      if (![eff.engagement.repost, eff.engagement.like, eff.engagement.comment, eff.engagement.follow].some(Boolean)) {
-        if (settingsMode === "track") setActiveTrackIndex(index);
-        return `Select at least one action for "${track.title}".`;
-      }
-      if (eff.engagement.comment) {
-        const commentLines = eff.engagement.sharedComment.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-        const maxTrackComments = Math.min(trackAccounts.length, eff.engagement.commentLimit ?? trackAccounts.length);
-        if (!commentLines.length) {
-          if (settingsMode === "track") setActiveTrackIndex(index);
-          return `Enter at least one comment for "${track.title}".`;
-        }
-        if (eff.engagement.commentLimit && commentLines.length !== maxTrackComments) {
-          if (settingsMode === "track") setActiveTrackIndex(index);
-          return `Enter ${maxTrackComments} ${maxTrackComments === 1 ? "comment" : "comments"} (one per line) for "${track.title}" (${commentLines.length}/${maxTrackComments} entered).`;
-        }
-        if (commentLines.length > maxTrackComments) {
-          if (settingsMode === "track") setActiveTrackIndex(index);
-          return `You can add at most ${maxTrackComments} ${maxTrackComments === 1 ? "comment" : "comments"} for "${track.title}".`;
-        }
-      }
-      if (live && eff.engagement.follow && !track.artistUrn) {
-        if (settingsMode === "track") setActiveTrackIndex(index);
-        return `Re-import "${track.title}" (missing uploader) before scheduling follows.`;
-      }
-      if (eff.start) {
-        const trackStart = resolveScheduleStart({ start: eff.start, timeZone, startOffset: eff.startOffset });
-        if (!trackStart) {
-          if (settingsMode === "track") setActiveTrackIndex(index);
-          return `Choose a start time for "${track.title}" that exists in the selected time zone.`;
-        }
-        if (trackStart.toMillis() < Date.now() - 15 * 60_000) {
-          if (settingsMode === "track") setActiveTrackIndex(index);
-          return `Choose the current time or a future start time for "${track.title}".`;
-        }
-      }
-    }
-    if (!preview.length) return "Choose the current time or a future start time and valid spacing.";
-    return null;
-  }
-
-  async function next() {
-    if (step === 0 && tracks.length === 0) return setMessage("Add at least one track to continue.");
-    if (step === 1 && targets.length === 0) return setMessage("Choose at least one account to continue.");
-    if (step === 1 && (!start || start.toMillis() <= Date.now())) {
-      setTiming((current) => ({ ...current, ...currentStart(timeZone) }));
-    }
-    if (step === 2) {
-      const issue = validateScheduleSettings();
-      if (issue) return setMessage(issue);
-    }
-    if (step < 3) {
-      setStep(step + 1);
-      setMessage("");
-      return;
-    }
-    const issue = validateScheduleSettings();
-    if (issue) return setMessage(issue);
+  async function saveCampaign({ tracks, accounts: accountIds, timing, preview }: CampaignRequest) {
+    let saved = false;
     if (live) {
       await run(async () => {
-        const activeKeys = new Set(tracks.flatMap((track) => [getTrackKey(track), track.url]));
-        const cleanedTrackSettings = Object.fromEntries(
-          Object.entries(timing.trackSettings ?? {}).filter(([key]) => activeKeys.has(key)),
-        );
-        const selectedAccountIds = targets.map(({ id }) => id).filter((id): id is string => Boolean(id));
-        const fallbackAccountIds = [...new Set(tracks.flatMap((track) => getEffectiveTrackSettings(track, timing, defaultAccountKeys).accounts))];
-        const result = await workspaceRequest<{ count: number; skipped: number }>({
-          op: "schedule",
-          accounts: selectedAccountIds.length ? selectedAccountIds : fallbackAccountIds,
-          tracks,
-          timing: {
-            ...timing,
-            accountGap: Math.min(10080, Math.max(1, Math.trunc(timing.accountGap || 1))),
-            trackGap: Math.min(10080, Math.max(1, Math.trunc(timing.trackGap || 1))),
-            engagement,
-            trackSettings: cleanedTrackSettings,
-          },
-        });
+        const result = await workspaceRequest<{ count: number; skipped: number }>({ op: "schedule", accounts: accountIds, tracks, timing });
         if (!result.count && !result.skipped) throw new Error("These actions are already in your schedule.");
+        saved = true;
         await refreshWorkspace();
         finishSchedule(result.count, result.skipped);
       });
-      return;
+      return saved;
     }
     const batchId = crypto.randomUUID();
     const pending = new Set(actions.filter((action) => action.status === "Planned").map(actionKey));
     const added = preview.filter((action) => !pending.has(actionKey(action)));
-    if (!added.length) return setMessage("These actions are already in your schedule.");
+    if (!added.length) {
+      setMessage("These actions are already in your schedule.");
+      return false;
+    }
     setActions((current) => [...added.map((action) => ({ ...action, id: `${batchId}-${action.id}` })), ...current]);
     const skipped = added.filter(({ status }) => status === "Skipped").length;
     finishSchedule(added.length - skipped, skipped);
+    return true;
   }
 
   function finishSchedule(count: number, skipped: number) {
-    navigateView("Action log");
-    setStep(0);
-    setTracks([]);
-    setTargetNames([]);
-    setSettingsMode("all");
-    setActiveTrackIndex(0);
-    setTiming((current) => ({ ...current, ...currentStart(current.timeZone ?? ZONE), engagement: { ...defaultEngagement, ...current.engagement, sharedComment: "", accountComments: {} }, trackSettings: {} }));
+    navigateView("Campaigns");
     setMessage(`${count} planned actions saved.${live && count ? " Due actions run automatically." : ""}${skipped ? ` ${skipped} previous reposts skipped.` : ""}`);
   }
 
@@ -443,7 +258,6 @@ export default function Dashboard({ live = false, initialView = "Create schedule
     if (!id || (op === "disconnect" && !window.confirm("Disconnect this account and cancel its pending actions?"))) return;
     await run(async () => {
       await workspaceRequest({ op, id });
-      if (op === "disconnect") setTargetNames((current) => current.filter((value) => value !== id));
       await refreshWorkspace();
       setMessage(op === "refresh" ? "Account data synced." : "Account disconnected.");
     });
@@ -582,10 +396,10 @@ export default function Dashboard({ live = false, initialView = "Create schedule
               if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
               event.preventDefault();
               navigateView(name);
-              if (live) void run(refreshWorkspace);
+              if (live && Date.now() - lastLoad.current > 60_000) void refreshWorkspace().catch(() => {});
             }}
           >
-            <Icon size={17} /> <span>{name}</span>
+            <Icon size={17} /> <span>{name === "Create schedule" ? "New campaign" : name}</span>
             {name === activeView && <ChevronRight size={14} className="nav-arrow" />}
           </a>
         );
@@ -594,262 +408,20 @@ export default function Dashboard({ live = false, initialView = "Create schedule
     </aside>
 
     <div className="main">
-      <header className="topbar"><span>Workspace <ChevronRight size={14} /> <strong>{activeView}</strong></span>{live ? <a href="/api/auth/signout" className="mode button">Sign out</a> : <span className="mode"><i /> Preview mode</span>}</header>
+      <header className="topbar"><span>Workspace <ChevronRight size={14} /> <strong>{activeView === "Create schedule" ? "New campaign" : activeView}</strong></span>{live ? <a href="/api/auth/signout" className="mode button">Sign out</a> : <span className="mode"><i /> Preview mode</span>}</header>
       <main className="content">
-        <div className="heading"><div><h1>{activeView === "Create schedule" ? "Create a schedule" : activeView}</h1><p>{activeView === "Create schedule" ? "Schedule SoundCloud actions across your accounts." : { Calendar: `See planned actions in ${timeZone}.`, "Campaign results": "Track campaign completion, connected accounts, and action-by-action results.", "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? `Connect and refresh your SoundCloud channels (${available.length} ${available.length === 1 ? "account" : "accounts"} added).` : `Sample accounts for previewing the scheduling workflow (${available.length} ${available.length === 1 ? "account" : "accounts"}).`, "Account settings": "Edit your personal details and email login credentials.", "Super admin": "Manage all platform users, SoundCloud accounts, scheduled actions, and API rate limits." }[activeView]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
+        <div className="heading"><div><h1>{activeView === "Create schedule" ? "New campaign" : activeView}</h1><p>{activeView === "Create schedule" ? "One song, your accounts, and how fast to finish." : { Calendar: `Each card is one campaign on one day. Times are in ${timeZone}.`, Campaigns: "See running and completed campaigns. Click one for full details.", "Action log": live ? "Review and export planned actions and outcomes." : "Review and export plans saved in this browser.", Accounts: live ? `Connect and refresh your SoundCloud channels (${available.length} ${available.length === 1 ? "account" : "accounts"} added).` : `Sample accounts for previewing the scheduling workflow (${available.length} ${available.length === 1 ? "account" : "accounts"}).`, "Account settings": "Edit your personal details and email login credentials.", "Super admin": "Manage all platform users, SoundCloud accounts, scheduled actions, and API rate limits." }[activeView]}</p></div><div className="platform"><Cloud size={17} /> SoundCloud</div></div>
 
         {live && !workspaceLoaded && <section className="panel standalone"><p>Loading workspace...</p></section>}
 
-        {(!live || workspaceLoaded) && activeView === "Create schedule" && <>
-          <ol className="stepper">{steps.map(({ name, detail, icon: Icon }, index) => <li key={name}><button type="button" className={index === step ? "current" : ""} disabled={index > step} aria-current={index === step ? "step" : undefined} onClick={() => { setStep(index); setMessage(""); }}><span className="step-icon">{index < step ? <Check size={18} /> : <Icon size={18} />}</span><span><strong>{name}</strong><small>{detail}</small></span></button></li>)}</ol>
-          <div className="schedule-layout"><section className="panel wizard">
-            <div className="panel-body">
-              {step === 0 && <>
-                <h2>Add your media</h2><p>Find tracks on SoundCloud or paste one link per line.</p>
-                <TrackPicker live={live} tracks={tracks} onChange={(nextTracks) => { setTracks(nextTracks); setMessage(""); }} />
-              </>}
-              {step === 1 && <>
-                <h2>Select accounts</h2><p>{live ? "Choose the connected channels to include in this plan." : "Choose the sample channels to include in this plan."}</p>
-                <div className="account-select-bar">
-                  <span>{targets.length} of {available.length} selected</span>
-                  <div className="account-controls">
-                    <Button className="secondary" disabled={!available.length || targets.length === available.length} onClick={() => setTargetNames(available.map(({ id, name }) => id ?? name))}>Select all</Button>
-                    <Button className="secondary" disabled={!targets.length} onClick={() => setTargetNames([])}>Clear</Button>
-                  </div>
-                </div>
-                <div className="account-list">{available.map((account) => <label key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers</small></span><input type="checkbox" checked={targetNames.includes(account.id ?? account.name)} onChange={(event) => setTargetNames((current) => event.target.checked ? [...current, account.id ?? account.name] : current.filter((name) => name !== (account.id ?? account.name)))} /></label>)}</div>
-              </>}
-              {step === 2 && (() => {
-                const activeEff = activeTrack ? getEffectiveTrackSettings(activeTrack, timing, defaultAccountKeys) : null;
-                const activeTargets = activeEff
-                  ? available.filter(({ id, name }) => activeEff.accounts.includes(id ?? name))
-                  : [];
-                const trackStartOptions = activeEff?.start ? scheduleStartOptions(activeEff.start, timeZone) : [];
-                const trackStartResolved = activeEff?.start
-                  ? resolveScheduleStart({ start: activeEff.start, timeZone, startOffset: activeEff.startOffset })
-                  : undefined;
+        {(!live || workspaceLoaded) && <div hidden={activeView !== "Create schedule"}>
+          <NewCampaign live={live} accounts={available} actions={actions} timeZone={timeZone} onChangeTimeZone={changeTimeZone} busy={busy} notice={activeView === "Create schedule" ? message : ""} onSave={saveCampaign} />
+        </div>}
 
-                return <>
-                  <h2>Schedule settings</h2><p>Set shared defaults or customize settings for each track.</p>
-                  <div className="settings-mode-bar" role="tablist" aria-label="Schedule settings scope">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={settingsMode === "all"}
-                      className={settingsMode === "all" ? "mode-tab active" : "mode-tab"}
-                      onClick={() => { setSettingsMode("all"); setMessage(""); }}
-                    >
-                      Default settings (all tracks)
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={settingsMode === "track"}
-                      className={settingsMode === "track" ? "mode-tab active" : "mode-tab"}
-                      onClick={() => { setSettingsMode("track"); setMessage(""); }}
-                    >
-                      Per-track settings ({tracks.length} {tracks.length === 1 ? "track" : "tracks"})
-                      {customTrackCount > 0 && <span className="pill admin-pill-accent">{customTrackCount} custom</span>}
-                    </button>
-                  </div>
-
-                  {settingsMode === "all" && <>
-                    {tracks.length > 1 && <div className="track-settings-callout">
-                      <span>Scheduling {tracks.length} tracks — need different timing, accounts, actions, or comments per song?</span>
-                      <button type="button" className="text-button" onClick={() => { setSettingsMode("track"); setMessage(""); }}>
-                        Customize settings for each song →
-                      </button>
-                    </div>}
-                    <div className="form-grid">
-                      <div className="start-time-field"><div className="label-row"><label htmlFor="schedule-start-time">Start time</label><button type="button" className="text-button" onClick={() => setTiming((current) => ({ ...current, ...currentStart(timeZone) }))}>Use current time</button></div><input id="schedule-start-time" type="datetime-local" value={timing.start} onChange={(event) => setTiming({ ...timing, start: event.target.value, startOffset: undefined })} /></div>
-                      <TimeZoneSelect value={timeZone} onChange={changeTimeZone} />
-                      {startOptions.length > 1 && <div className="offset-choice time-zone-select"><label htmlFor="schedule-start-offset">Clock time occurs twice on this date</label><select id="schedule-start-offset" value={start?.offset ?? startOptions[0].offset} onChange={(event) => setTiming({ ...timing, startOffset: Number(event.target.value) })}>
-                        {startOptions.map((option, index) => <option key={option.offset} value={option.offset}>{index === 0 ? "First occurrence" : "Second occurrence"} · UTC{option.toFormat("ZZ")}</option>)}
-                      </select></div>}
-                      <label>Minutes between accounts<input type="number" min={1} max={10080} value={timing.accountGap} onChange={(event) => setTiming({ ...timing, accountGap: Math.min(10080, Math.max(1, Math.trunc(event.target.valueAsNumber || 1))) })} /></label>
-                      <label>Minutes between track batches<input type="number" min={1} max={10080} value={timing.trackGap} onChange={(event) => setTiming({ ...timing, trackGap: Math.min(10080, Math.max(1, Math.trunc(event.target.valueAsNumber || 1))) })} /></label>
-                      <label>Auto-unrepost<select disabled={!engagement.repost} value={timing.removeAfter} onChange={(event) => setTiming({ ...timing, removeAfter: Number(event.target.value) })}><option value={0}>Never</option><option value={12}>After 12 hours</option><option value={24}>After 24 hours</option><option value={48}>After 48 hours</option><option value={168}>After 7 days</option></select></label>
-                    </div>
-                    <EngagementFields engagement={engagement} targets={targets} onChange={updateEngagement} />
-                  </>}
-
-                  {settingsMode === "track" && activeTrack && activeEff && <>
-                    <div className="track-settings-list" role="listbox" aria-label="Tracks in schedule">
-                      {tracks.map((track, index) => {
-                        const eff = getEffectiveTrackSettings(track, timing, defaultAccountKeys);
-                        const selected = index === safeActiveTrackIndex;
-                        return (
-                          <button
-                            key={getTrackKey(track)}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            className={selected ? "track-settings-item active" : "track-settings-item"}
-                            onClick={() => { setActiveTrackIndex(index); setMessage(""); }}
-                          >
-                            <span className="track-order">{index + 1}</span>
-                            <span className="track-settings-meta">
-                              <strong>{track.title}</strong>
-                              <small>{formatTrackSettingsSummary(eff, available, timeZone)}</small>
-                            </span>
-                            <span className={eff.custom ? "pill admin-pill-accent" : "pill"}>{eff.custom ? "Custom" : "Default"}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="track-editor-card">
-                      <div className="track-editor-header">
-                        <div>
-                          <div className="track-editor-badges">
-                            <span className="pill">Track {safeActiveTrackIndex + 1} of {tracks.length}</span>
-                            <span className={activeEff.custom ? "pill admin-pill-accent" : "pill"}>{activeEff.custom ? "Custom settings" : "Using default settings"}</span>
-                          </div>
-                          <h3>{activeTrack.title}</h3>
-                          {activeTrack.artist && <small>{activeTrack.artist}</small>}
-                        </div>
-                        <div className="account-controls">
-                          <Button className="secondary" disabled={safeActiveTrackIndex === 0} onClick={() => { setActiveTrackIndex(safeActiveTrackIndex - 1); setMessage(""); }}>Prev track</Button>
-                          <Button className="secondary" disabled={safeActiveTrackIndex >= tracks.length - 1} onClick={() => { setActiveTrackIndex(safeActiveTrackIndex + 1); setMessage(""); }}>Next track</Button>
-                          {activeEff.custom && <Button className="secondary" onClick={() => resetTrackSettings(activeTrack)}>Reset to default</Button>}
-                          <Button className="secondary" onClick={() => applyTrackSettingsToAll(activeTrack)}>Apply to all tracks</Button>
-                        </div>
-                      </div>
-
-                      <div className="track-start-box">
-                        <div className="label-row">
-                          <strong>Start time for this track ({timeZone.replaceAll("_", " ")})</strong>
-                          <div className="track-start-mode">
-                            <button
-                              type="button"
-                              className={!activeEff.start ? "mode-chip active" : "mode-chip"}
-                              onClick={() => updateTrackSettings(activeTrack, () => ({ start: "", startOffset: undefined }))}
-                            >
-                              Auto-sequence in batch order
-                            </button>
-                            <button
-                              type="button"
-                              className={activeEff.start ? "mode-chip active" : "mode-chip"}
-                              onClick={() => updateTrackSettings(activeTrack, () => ({
-                                start: activeEff.start || (start ? start.toFormat(localTimeFormat) : currentStart(timeZone).start),
-                                startOffset: activeEff.start ? activeEff.startOffset : timing.startOffset,
-                              }))}
-                            >
-                              Custom start date &amp; time
-                            </button>
-                          </div>
-                        </div>
-                        {activeEff.start ? (
-                          <div className="form-grid track-start-grid">
-                            <div className="start-time-field">
-                              <div className="label-row">
-                                <label htmlFor="track-start-time">Track start time</label>
-                                <div className="track-start-links">
-                                  <button type="button" className="text-button" onClick={() => { const nowStart = currentStart(timeZone); updateTrackSettings(activeTrack, () => ({ start: nowStart.start, startOffset: nowStart.startOffset })); }}>Use current time</button>
-                                  <button type="button" className="text-button" onClick={() => updateTrackSettings(activeTrack, () => ({ start: "", startOffset: undefined }))}>Auto-sequence</button>
-                                </div>
-                              </div>
-                              <input
-                                id="track-start-time"
-                                type="datetime-local"
-                                value={activeEff.start}
-                                onChange={(event) => updateTrackSettings(activeTrack, () => ({ start: event.target.value, startOffset: undefined }))}
-                              />
-                            </div>
-                            {trackStartOptions.length > 1 && (
-                              <div className="time-zone-select">
-                                <label htmlFor="track-start-offset">Clock time occurs twice on this date</label>
-                                <select
-                                  id="track-start-offset"
-                                  value={trackStartResolved?.offset ?? trackStartOptions[0].offset}
-                                  onChange={(event) => updateTrackSettings(activeTrack, () => ({ startOffset: Number(event.target.value) }))}
-                                >
-                                  {trackStartOptions.map((option, index) => (
-                                    <option key={option.offset} value={option.offset}>
-                                      {index === 0 ? "First occurrence" : "Second occurrence"} · UTC{option.toFormat("ZZ")}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <small className="outcome">Runs automatically in batch order ({timing.trackGap} min after the previous track finishes).</small>
-                        )}
-                      </div>
-
-                      <div className="form-grid">
-                        <label>Minutes between accounts<input type="number" min={1} max={10080} value={activeEff.accountGap} onChange={(event) => updateTrackSettings(activeTrack, () => ({ accountGap: Math.min(10080, Math.max(1, Math.trunc(event.target.valueAsNumber || 1))) }))} /></label>
-                        <label>Auto-unrepost<select disabled={!activeEff.engagement.repost} value={activeEff.removeAfter} onChange={(event) => updateTrackSettings(activeTrack, () => ({ removeAfter: Number(event.target.value) }))}><option value={0}>Never</option><option value={12}>After 12 hours</option><option value={24}>After 24 hours</option><option value={48}>After 48 hours</option><option value={168}>After 7 days</option></select></label>
-                      </div>
-
-                      <fieldset className="action-options">
-                        <legend>Accounts for this track ({activeTargets.length} selected)</legend>
-                        <div className="account-select-bar track-account-bar">
-                          <span>{activeTargets.length} of {available.length} accounts enabled</span>
-                          <div className="account-controls">
-                            <Button className="secondary" disabled={!available.length || activeTargets.length === available.length} onClick={() => updateTrackSettings(activeTrack, () => ({ accounts: available.map(({ id, name }) => id ?? name) }))}>Select all</Button>
-                            <Button className="secondary" disabled={!activeTargets.length} onClick={() => updateTrackSettings(activeTrack, () => ({ accounts: [] }))}>Clear</Button>
-                          </div>
-                        </div>
-                        <div className="option-items">
-                          {available.map((account) => {
-                            const accountKey = account.id ?? account.name;
-                            const checked = activeEff.accounts.includes(accountKey);
-                            return (
-                              <label key={accountKey}>
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={(event) => {
-                                    const nextSet = new Set(activeEff.accounts);
-                                    if (event.target.checked) nextSet.add(accountKey);
-                                    else nextSet.delete(accountKey);
-                                    const ordered = available.map((item) => item.id ?? item.name).filter((itemKey) => nextSet.has(itemKey));
-                                    updateTrackSettings(activeTrack, () => ({ accounts: ordered }));
-                                  }}
-                                />
-                                {account.name}
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </fieldset>
-
-                      <EngagementFields
-                        engagement={activeEff.engagement}
-                        targets={activeTargets}
-                        scopeLabel={activeTrack.title}
-                        onChange={(patch) => updateTrackSettings(activeTrack, (current) => ({ engagement: { ...current.engagement, ...patch } }))}
-                      />
-                    </div>
-                  </>}
-                </>;
-              })()}
-              {step === 3 && <><h2>Review your schedule</h2><p>Review the account, target, action, time, and exact comment before saving.</p><ActionTable actions={preview} timeZone={timeZone} /></>}
-              {message && <p className="feedback" role="status">{message}</p>}
-            </div>
-            <footer className="wizard-footer">{step > 0 ? <Button className="secondary" onClick={() => { setStep(step - 1); setMessage(""); }}><ArrowLeft size={16} /> Back</Button> : <span>Step 1 of 4</span>}<Button className="primary" disabled={busy} onClick={next}>{step === 3 ? "Save schedule" : `Continue to ${steps[step + 1].name.toLowerCase()}`} {step === 3 ? <Check size={16} /> : <ArrowRight size={16} />}</Button></footer>
-          </section>
-          <aside className="panel overview"><div className="overview-title"><span className="overview-icon"><Activity size={17} /></span><div><h2>Schedule overview</h2><small>Updates as you build</small></div></div>
-            <dl><div><dt><Music2 size={16} /> Tracks</dt><dd>{tracks.length}</dd></div><div><dt><Users size={16} /> Accounts</dt><dd>{usedAccountsCount}</dd></div><div><dt><Repeat2 size={16} /> Planned actions</dt><dd>{preview.filter(({ status }) => status === "Planned").length}</dd></div></dl>
-            <div className="timezone"><Clock3 size={16} /><div><strong>Schedule time zone</strong><small>{timeZone.replaceAll("_", " ")}{start ? ` · UTC${start.toFormat("ZZ")}` : ""}</small></div></div>
-          </aside></div>
-        </>}
-
-        {(!live || workspaceLoaded) && activeView === "Calendar" && <section className="panel standalone"><div className="calendar-zone"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /></div><Calendar actions={actions} timeZone={timeZone} /></section>}
-        {(!live || workspaceLoaded) && activeView === "Campaign results" && <>
+        {(!live || workspaceLoaded) && activeView === "Calendar" && <section className="panel standalone"><Calendar actions={actions} timeZone={timeZone} onChangeTimeZone={changeTimeZone} /></section>}
+        {(!live || workspaceLoaded) && activeView === "Campaigns" && <>
           {message && <p className="feedback" role="status">{message}</p>}
-          <CampaignResults
-            actions={actions}
-            accounts={available}
-            timeZone={timeZone}
-            onChangeTimeZone={changeTimeZone}
-            availableTimeZones={availableTimeZones}
-            onCancel={cancel}
-            onRefresh={live ? () => { void run(refreshWorkspace); } : undefined}
-            busy={busy}
-          />
+          <CampaignResults actions={actions} accounts={available} timeZone={timeZone} onCancel={cancel} onRefresh={live ? () => { void run(refreshWorkspace); } : undefined} busy={busy} />
         </>}
         {(!live || workspaceLoaded) && activeView === "Action log" && <section className="panel standalone"><div className="section-title"><h2>Schedule proof</h2><div className="log-controls"><TimeZoneSelect value={timeZone} onChange={changeTimeZone} /><Button className="secondary" disabled={!actions.length} onClick={exportCsv}><ArrowDownToLine size={16} /> Export CSV</Button></div></div>
           {message && <p className="feedback" role="status">{message}</p>}
@@ -869,7 +441,7 @@ export default function Dashboard({ live = false, initialView = "Create schedule
                 <small>Combined reach across added accounts</small>
               </div>
             </div>
-            <section className="panel standalone"><div className="section-title"><div className="label-row"><h2>{live ? "Connected accounts" : "Preview accounts"}</h2><span className="pill admin-pill-accent">{available.length} {available.length === 1 ? "account" : "accounts"} added</span></div><div className="account-controls"><Button className="secondary" disabled={busy || !available.length} onClick={syncAllAccounts}><RefreshCw size={15} /> Sync accounts</Button>{live && <a className="button primary" href="/auth/soundcloud/connect"><Plus size={16} /> Connect SoundCloud</a>}</div></div>{message && <p className="feedback" role="status">{message}</p>}{!available.length && <p>Connect an account to import tracks and schedule reposts.</p>}<div className="account-list">{available.map((account) => <div key={account.id ?? account.name} className="account-row"><span className={`avatar ${account.color}`}>{account.avatar?.startsWith("https://") ? <img src={account.avatar} alt="" width={37} height={37} /> : account.initials}</span><span><strong>{account.name}</strong><small>{account.followers.toLocaleString()} followers · Active</small></span>{live ? <div className="account-controls"><Button className="secondary" disabled={busy} onClick={() => manageAccount("refresh", account.id)}><RefreshCw size={14} /> Sync</Button><Button className="secondary" disabled={busy} onClick={() => manageAccount("disconnect", account.id)}>Disconnect</Button></div> : <span className="pill">Sample</span>}</div>)}</div></section>
+            <section className="panel standalone"><div className="section-title"><div className="label-row"><h2>{live ? "Connected accounts" : "Preview accounts"}</h2><span className="pill admin-pill-accent">{available.length} {available.length === 1 ? "account" : "accounts"} added</span></div><div className="account-controls"><Button className="secondary" disabled={busy || !available.length} onClick={syncAllAccounts}><RefreshCw size={15} /> Sync accounts</Button>{live && <a className="button primary" href="/auth/soundcloud/connect"><Plus size={16} /> Connect SoundCloud</a>}</div></div>{message && <p className="feedback" role="status">{message}</p>}{!available.length && <p>Connect an account to import tracks and schedule reposts.</p>}<AccountManager accounts={available} live={live} busy={busy} onManage={manageAccount} /></section>
           </div>
         )}
         {(!live || workspaceLoaded) && activeView === "Account settings" && <div className="settings-stack">
@@ -923,151 +495,3 @@ export default function Dashboard({ live = false, initialView = "Create schedule
   </div>;
 }
 
-function formatTrackSettingsSummary(
-  eff: ReturnType<typeof getEffectiveTrackSettings>,
-  allAccounts: Account[],
-  timeZone: string,
-) {
-  const formatAction = (label: string, limit?: number | null) => (limit ? `${label} (${limit})` : label);
-  const names: string[] = [];
-  if (eff.engagement.repost) names.push(formatAction("Repost", eff.engagement.repostLimit));
-  if (eff.engagement.like) names.push(formatAction("Like", eff.engagement.likeLimit));
-  if (eff.engagement.comment) names.push(formatAction("Comment", eff.engagement.commentLimit));
-  if (eff.engagement.follow) names.push(formatAction("Follow", eff.engagement.followLimit));
-  const actionLabel = names.length ? names.join(", ") : "No actions";
-  const count = eff.accounts.filter((key) => allAccounts.some(({ id, name }) => (id ?? name) === key)).length;
-  const startDt = eff.start ? resolveScheduleStart({ start: eff.start, timeZone, startOffset: eff.startOffset }) : undefined;
-  const startLabel = startDt ? startDt.setZone(timeZone).toFormat("dd MMM HH:mm") : "Auto-sequence";
-  const parts = [startLabel, `${count} ${count === 1 ? "account" : "accounts"}`, actionLabel, `${eff.accountGap}m gap`];
-  if (eff.engagement.repost && eff.removeAfter > 0) parts.push(`Unrepost ${eff.removeAfter}h`);
-  return parts.join(" · ");
-}
-
-const actionConfigs = [
-  { key: "repost", limitKey: "repostLimit", label: "Repost", unit: "reposts" },
-  { key: "like", limitKey: "likeLimit", label: "Like tracks", unit: "likes" },
-  { key: "comment", limitKey: "commentLimit", label: "Comment", unit: "comments" },
-  { key: "follow", limitKey: "followLimit", label: "Follow track uploaders", unit: "follows" },
-] as const;
-
-function EngagementFields({
-  engagement,
-  targets,
-  onChange,
-  scopeLabel,
-}: {
-  engagement: Engagement;
-  targets: Account[];
-  onChange: (update: Partial<Engagement>) => void;
-  scopeLabel?: string;
-}) {
-  const helpId = useId();
-  const commentBoxId = useId();
-  const maxAccounts = Math.max(1, targets.length);
-  const maxComments = Math.min(maxAccounts, engagement.commentLimit ?? maxAccounts);
-  const commentLines = engagement.sharedComment.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  return (
-    <fieldset className="action-options">
-      <legend>{scopeLabel ? `Actions for ${scopeLabel}` : "Actions & quantities"}</legend>
-      <div className="option-items">
-        {actionConfigs.map(({ key, limitKey, label, unit }) => {
-          const enabled = engagement[key];
-          const limit = engagement[limitKey] ?? null;
-          return (
-            <div key={key} className={enabled ? "action-limit-card active" : "action-limit-card"}>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={enabled}
-                  onChange={(event) => onChange({ [key]: event.target.checked })}
-                />
-                {label}
-              </label>
-              {enabled && (
-                <div className="action-limit-input">
-                  <span>How many {unit}</span>
-                  <div>
-                    <input
-                      type="number"
-                      min={1}
-                      max={maxAccounts}
-                      placeholder={`All (${targets.length})`}
-                      aria-label={`How many ${unit}`}
-                      value={limit ?? ""}
-                      onChange={(event) => {
-                        const raw = event.target.value;
-                        if (raw === "") {
-                          onChange({ [limitKey]: null });
-                          return;
-                        }
-                        const parsed = Math.trunc(event.target.valueAsNumber || 1);
-                        const clamped = Math.max(1, Math.min(maxAccounts, parsed));
-                        if (limitKey === "commentLimit") {
-                          const currentNonEmpty = engagement.sharedComment.split(/\r?\n/).filter((line) => line.trim());
-                          if (currentNonEmpty.length > clamped) {
-                            onChange({ commentLimit: clamped, sharedComment: currentNonEmpty.slice(0, clamped).join("\n") });
-                            return;
-                          }
-                        }
-                        onChange({ [limitKey]: clamped });
-                      }}
-                    />
-                    {limit !== null && (
-                      <button type="button" className="text-button" onClick={() => onChange({ [limitKey]: null })}>
-                        All
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      {engagement.comment && <div className="comment-options">
-        <div className="label-row">
-          <label htmlFor={commentBoxId}>{scopeLabel ? "Comments for this track (one per line)" : "Comments (one per line)"}</label>
-          <span className="comment-count">{commentLines.length} / {maxComments} {maxComments === 1 ? "comment" : "comments"}</span>
-        </div>
-        <textarea
-          id={commentBoxId}
-          rows={Math.min(8, Math.max(2, maxComments))}
-          maxLength={50000}
-          placeholder={"Fire track!\nClean mix and heavy bass!\nBig tune!"}
-          value={engagement.sharedComment}
-          onChange={(event) => {
-            const rawLines = event.target.value.split(/\r?\n/);
-            const filled = rawLines.filter((line) => line.trim());
-            const nextValue = filled.length > maxComments
-              ? filled.slice(0, maxComments).join("\n")
-              : rawLines.length > maxComments
-                ? rawLines.slice(0, maxComments).join("\n")
-                : event.target.value;
-            onChange({ sharedComment: nextValue });
-          }}
-        />
-        <small className="comment-pool-hint">
-          Each line is posted by 1 SoundCloud account (up to {maxComments} {maxComments === 1 ? "comment" : "comments"}).
-        </small>
-      </div>}
-      <label className="dedupe-option"><input type="checkbox" disabled={!engagement.repost} checked={engagement.removeDuplicates} aria-describedby={helpId} onChange={(event) => onChange({ removeDuplicates: event.target.checked })} /> Remove duplicates</label>
-      <small id={helpId}>Skip a repost if this account already reposted the track in a previous schedule, even if it was later removed.</small>
-    </fieldset>
-  );
-}
-
-function TimeZoneSelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const id = useId();
-  const zones = [...new Set([value, ZONE, ...availableTimeZones])].filter((zone) => zone !== "UTC").sort();
-  return <div className="time-zone-select"><label htmlFor={id}>Time zone</label>
-    <select id={id} value={value} onChange={(event) => onChange(event.target.value)}>
-      {["UTC", ...zones].map((zone) => <option key={zone} value={zone}>{zone.replaceAll("_", " ")}</option>)}
-    </select>
-  </div>;
-}
-
-function ActionTable({ actions, timeZone, onCancel, busy }: { actions: Action[]; timeZone: string; onCancel?: (action: Action) => void; busy?: boolean }) {
-  if (!actions.length) return <div className="empty compact"><CalendarDays size={22} /><strong>No actions on this schedule yet</strong></div>;
-  return <div className="table-scroll"><table><thead><tr><th>Track / artist</th><th>Account</th><th>Action</th><th>Scheduled time</th><th>Status</th>{onCancel && <th><span className="sr-only">Controls</span></th>}</tr></thead>
-    <tbody>{actions.map((action) => <tr key={action.id}><td>{action.url.startsWith("https://") ? <a className="track-link" href={action.url} target="_blank" rel="noopener noreferrer">{action.track}</a> : action.track}</td><td>{action.account}</td><td>{action.kind}{action.comment && <small className="outcome action-comment">{action.comment}</small>}</td><td>{formatTime(action.at, timeZone)}</td><td><span className="pill">{action.status}</span>{action.error && <small className="outcome">{action.error}</small>}{action.executedAt && <small className="outcome">{formatTime(action.executedAt, timeZone)}</small>}</td>{onCancel && <td>{action.status === "Planned" && <Button className="text-button" disabled={busy} onClick={() => onCancel(action)}>Cancel</Button>}</td>}</tr>)}</tbody></table></div>;
-}
