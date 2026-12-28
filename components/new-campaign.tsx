@@ -46,7 +46,7 @@ export default function NewCampaign({ live, accounts, actions, timeZone, onChang
   const [tracks, setTracks] = useState<Track[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [search, setSearch] = useState("");
-  const [pick, setPick] = useState<number | null>(0);
+  const [pick, setPick] = useState<number | null>(30);
   const [custom, setCustom] = useState("");
   const [duration, setDuration] = useState(1440);
   const [removeAfter, setRemoveAfter] = useState(0);
