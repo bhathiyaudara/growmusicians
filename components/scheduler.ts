@@ -436,7 +436,7 @@ export function planSchedule(
       if (likeAccounts.has(accountId)) {
         planned.push({ ...common, id: `${pair}-like`, kind: "Like" });
       }
-      if (commentAccounts.has(accountId)) {
+      if (!offsets && commentAccounts.has(accountId)) {
         const comment = commentLines[commentCounter];
         commentCounter += 1;
         if (comment) {
@@ -457,6 +457,27 @@ export function planSchedule(
           });
         }
       }
+    }
+
+    // With a duration, comments get their own random times across the whole window,
+    // from randomly picked accounts, instead of firing together with the reposts.
+    if (timing.duration && commentCount) {
+      const commenters = shuffleWithRng(orderedPool, rng).slice(0, commentCount);
+      const commentOffsets = randomOffsets(commentCount, timing.duration * 60_000, rng);
+      commenters.forEach((account, index) => {
+        planned.push({
+          track: track.title,
+          url: track.url,
+          account: account.name,
+          accountId: account.id ?? account.name,
+          trackUrn: trackKey,
+          at: trackStart.plus({ milliseconds: commentOffsets[index] }).toUTC().toISO()!,
+          status: "Planned",
+          id: `${trackIndex}-${index}-comment`,
+          kind: "Comment",
+          comment: commentLines[index],
+        });
+      });
     }
   }
 
