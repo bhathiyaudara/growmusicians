@@ -10,7 +10,7 @@ import { ActionTable, TimeZoneSelect } from "./shared";
 import TrackPicker from "./track-picker";
 
 const startPicks = [["Now", 0], ["In 5 min", 5], ["In 30 min", 30], ["In 1 hour", 60], ["In 6 hours", 360], ["In 12 hours", 720], ["In 1 day", 1440]] as const;
-const durations = [["30 min", 30], ["1 hour", 60], ["6 hours", 360], ["1 day", 1440], ["3 days", 4320], ["7 days", 10080], ["14 days", 20160], ["30 days", 43200]] as const;
+const durations = [["30 min", 30], ["1 hour", 60], ["6 hours", 360], ["1 day", 1440], ["2 days", 2880], ["3 days", 4320], ["7 days", 10080], ["14 days", 20160], ["30 days", 43200]] as const;
 
 // Same limits the scheduler enforces when it runs actions.
 const dailyPlatformLimit = 450;
@@ -50,7 +50,7 @@ export default function NewCampaign({ live, accounts, actions, timeZone, onChang
   const [custom, setCustom] = useState("");
   const [duration, setDuration] = useState(1440);
   const [removeAfter, setRemoveAfter] = useState(0);
-  const [engagement, setEngagement] = useState<Engagement>(defaultEngagement);
+  const [engagement, setEngagement] = useState<Engagement>(() => ({ ...defaultEngagement, repost: true, like: true, comment: true }));
   const [now, setNow] = useState(() => Date.now());
   const [step, setStep] = useState(0);
   const reviewing = step === 3;
@@ -124,7 +124,7 @@ export default function NewCampaign({ live, accounts, actions, timeZone, onChang
     if (engagement.comment) {
       const lines = engagement.sharedComment.split(/\r?\n/).filter((line) => line.trim()).length;
       const max = Math.min(targets.length, engagement.commentLimit ?? targets.length);
-      if (!lines) return "Enter at least one comment.";
+      if (!lines) return "Enter at least one comment, or untick Comment.";
       if (engagement.commentLimit && lines !== max) return `Enter ${max} comments, one per line (${lines}/${max} entered).`;
       if (lines > max) return `You can add at most ${max} comments.`;
     }
@@ -280,7 +280,7 @@ function EngagementFields({ engagement, targets, onChange }: { engagement: Engag
   const helpId = useId();
   const commentBoxId = useId();
   const maxAccounts = Math.max(1, targets.length);
-  const maxComments = Math.min(maxAccounts, engagement.commentLimit ?? maxAccounts);
+  const maxComments = maxAccounts;
   const commentLines = engagement.sharedComment.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   return (
     <fieldset className="action-options">
@@ -292,7 +292,13 @@ function EngagementFields({ engagement, targets, onChange }: { engagement: Engag
           return (
             <div key={key} className={enabled ? "action-limit-card active" : "action-limit-card"}>
               <label><input type="checkbox" checked={enabled} onChange={(event) => onChange({ [key]: event.target.checked })} />{label}</label>
-              {enabled && (
+              {enabled && key === "comment" && (
+                <div className="action-limit-input">
+                  <span>How many {unit}</span>
+                  <div><input type="number" readOnly placeholder="Counts your lines" aria-label={`How many ${unit}`} value={commentLines.length || ""} /></div>
+                </div>
+              )}
+              {enabled && key !== "comment" && (
                 <div className="action-limit-input">
                   <span>How many {unit}</span>
                   <div>
@@ -306,9 +312,6 @@ function EngagementFields({ engagement, targets, onChange }: { engagement: Engag
                       onChange={(event) => {
                         if (event.target.value === "") return onChange({ [limitKey]: null });
                         const clamped = Math.max(1, Math.min(maxAccounts, Math.trunc(event.target.valueAsNumber || 1)));
-                        if (limitKey === "commentLimit" && commentLines.length > clamped) {
-                          return onChange({ commentLimit: clamped, sharedComment: commentLines.slice(0, clamped).join("\n") });
-                        }
                         onChange({ [limitKey]: clamped });
                       }}
                     />

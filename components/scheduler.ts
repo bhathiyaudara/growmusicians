@@ -459,10 +459,15 @@ export function planSchedule(
       }
     }
 
-    // With a duration, comments get their own random times across the whole window,
-    // from randomly picked accounts, instead of firing together with the reposts.
+    // With a duration, comments get their own random times across the whole window
+    // instead of firing together with the reposts. Commenters are picked at random
+    // from accounts that also repost or like the track; others only fill a shortfall.
     if (timing.duration && commentCount) {
-      const commenters = shuffleWithRng(orderedPool, rng).slice(0, commentCount);
+      const engaged = (account: Account) => repostAccounts.has(account.id ?? account.name) || likeAccounts.has(account.id ?? account.name);
+      const commenters = [
+        ...shuffleWithRng(orderedPool.filter(engaged), rng),
+        ...shuffleWithRng(orderedPool.filter((account) => !engaged(account)), rng),
+      ].slice(0, commentCount);
       const commentOffsets = randomOffsets(commentCount, timing.duration * 60_000, rng);
       commenters.forEach((account, index) => {
         planned.push({
