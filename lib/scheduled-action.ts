@@ -116,10 +116,17 @@ async function writeAction({ action, token }: PreparedAction) {
       },
       Follow: { path: `/me/followings/${encodeURIComponent(action.targetUrn ?? "")}`, method: "PUT" },
     }[action.kind];
-    await soundCloud(token, request.path, request.method, request.body).catch(async (error) => {
+    let current = token;
+    const send = (body?: object) => soundCloud(current, request.path, request.method, body).catch(async (error) => {
       if (!(error instanceof SoundCloudError && error.status === 401)) throw error;
-      const freshToken = await accessFor(action.accountId, true);
-      return soundCloud(freshToken, request.path, request.method, request.body);
+      current = await accessFor(action.accountId, true);
+      return soundCloud(current, request.path, request.method, body);
+    });
+    await send(request.body).catch(async (error) => {
+      // A 400 means nothing was posted. The usual fixable cause is a position past the end
+      // of a short track, so try once more near the start of the song.
+      if (!(action.kind === "Comment" && error instanceof SoundCloudError && error.status === 400)) throw error;
+      return send({ comment: { body: action.comment, timestamp: randomInt(1_000, 5_001) } });
     });
   } catch (error) {
     if (action.kind === "Unrepost" && error instanceof SoundCloudError && error.status === 404) {

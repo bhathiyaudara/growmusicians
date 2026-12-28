@@ -33,7 +33,19 @@ function decrypt(value: string) {
 }
 
 export class SoundCloudError extends Error {
-  constructor(public status: number, public retryAt?: Date) { super(`SoundCloud returned HTTP ${status}`); }
+  constructor(public status: number, public retryAt?: Date, detail?: string) { super(`SoundCloud returned HTTP ${status}${detail ? `: ${detail}` : ""}`); }
+}
+
+/** The reason SoundCloud gives in an error response, shortened for the action log. */
+export function errorDetail(text: string) {
+  try {
+    const data = JSON.parse(text);
+    const list = Array.isArray(data?.errors) ? data.errors.map((item: { error_message?: unknown }) => item?.error_message) : [];
+    const messages = [data?.message, data?.error, ...list].filter((value): value is string => typeof value === "string" && value.trim() !== "");
+    return [...new Set(messages)].join("; ").slice(0, 200) || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function retryDate(headers: Headers) {
@@ -126,7 +138,7 @@ export async function soundCloud(token: string, path: string, method = "GET", bo
     const resetsAt = retryDate(response.headers);
     await db.apiWindow.upsert({ where: { key: "soundcloud-pause" }, update: { resetsAt }, create: { key: "soundcloud-pause", used: 0, resetsAt } });
   }
-  if (!response.ok && !(url.pathname === "/resolve" && method === "GET" && response.status === 302)) throw new SoundCloudError(response.status, retryDate(response.headers));
+  if (!response.ok && !(url.pathname === "/resolve" && method === "GET" && response.status === 302)) throw new SoundCloudError(response.status, retryDate(response.headers), errorDetail(await response.text().catch(() => "")));
   return response;
 }
 
